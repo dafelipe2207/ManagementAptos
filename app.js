@@ -635,7 +635,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     var rep = path && rentPaymentReports.find(function(r){ return r.proofPath === path; });
     return rep ? actorOf('rent_payment_reports', rep.id, 'receipt') : null;
   }
-  function historyRowHtml(p){
+  function historyRowHtml(p, weeks){
     if (p.id === historyModalEditingId){
       return '<div class="history-row" style="align-items:flex-end;gap:8px;">'+
         '<span style="display:flex;flex-direction:column;gap:4px;">'+
@@ -659,9 +659,11 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
         '<span style="display:flex;align-items:center;gap:8px;font-weight:600;">'+money(p.amount)+
         badge('neutral','Bond deduction')+'</span></div>';
     }
-    return '<div class="history-row"><span>'+fullDate(p.date)+
+    var week = (weeks && weeks[p.id]) || 'Sin semana asignada';
+    return '<div class="history-row"><span style="flex:1;min-width:0;">'+fullDate(p.date)+
+        '<div style="font-size:12px;color:var(--text-faint);margin-top:2px;">Semana: '+week+'</div>'+
         byLineHtml([['Recorded', actorOf('payments', p.id, 'created')], ['receipt', p.receiptPath ? rentReceiptActor(p, p.receiptPath) : null]])+'</span>'+
-      '<span style="display:flex;align-items:center;gap:6px;font-weight:600;">'+money(p.amount)+
+      '<span style="display:flex;align-items:center;gap:6px;font-weight:600;white-space:nowrap;flex-shrink:0;">'+money(p.amount)+
       paymentReceiptIconsHtml(p)+
       '<button class="del" title="Correct this payment" style="color:var(--text-dim);" onclick="startEditPayment(\''+p.id+'\')">✎</button>'+
       '<button class="del" title="Delete payment" aria-label="Delete payment" onclick="removePaymentAndRefresh(\''+p.id+'\')">'+TRASH_ICON+'</button></span></div>';
@@ -789,15 +791,39 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
   /** Re-renders just the history modal's body from current state (historyModalTenantId /
    *  historyModalEditingId), without resetting which row (if any) is mid-edit — used by
    *  startEditPayment/cancelEditPayment/saveEditedPayment so they don't clobber their own edit state. */
+  /** Which rent week(s) each payment covers, using the same oldest-first allocation as the
+   *  Payments tab (rentCharges), so the week shown matches what the payment settled.
+   *  → { paymentId: "01 Dec – 07 Dec, 08 Dec – 14 Dec" } */
+  function paymentWeekLabels(tenantId){
+    var labels = {};
+    var charges = rentCharges.filter(function(c){ return c.tenantId===tenantId; })
+      .slice().sort(function(a,b){ return a.periodStart.localeCompare(b.periodStart); });
+    var pays = paymentRecords.filter(function(p){ return p.tenantId===tenantId; })
+      .slice().sort(function(a,b){ return a.date.localeCompare(b.date); });
+    var idx = 0, left = pays.length ? pays[0].amount : 0;
+    charges.forEach(function(c){
+      var need = c.amountDue;
+      while (need > 0.004 && idx < pays.length){
+        var take = Math.min(need, left);
+        need -= take; left -= take;
+        var id = pays[idx].id;
+        (labels[id] = labels[id] || []).push(shortDate(c.periodStart)+' – '+shortDate(c.periodEnd));
+        if (left <= 0.004){ idx++; left = idx < pays.length ? pays[idx].amount : 0; }
+      }
+    });
+    Object.keys(labels).forEach(function(k){ labels[k] = labels[k].join(', '); });
+    return labels;
+  }
   function renderHistoryModalBody(){
     var tenantId = historyModalTenantId;
     var t = tenantOf(tenantId);
     var pays = paymentRecords.filter(function(p){ return p.tenantId===tenantId; })
       .slice().sort(function(a,b){ return b.date.localeCompare(a.date); });
+    var weeks = paymentWeekLabels(tenantId);
     document.getElementById('history-modal-title').textContent = (t?t.fullName:'') + ' — Payment history';
     document.getElementById('history-modal-body').innerHTML = pays.length===0
       ? '<p style="font-size:13px;color:var(--text-faint);margin:8px 0;">No payments recorded yet.</p>'
-      : pays.map(historyRowHtml).join('');
+      : pays.map(function(p){ return historyRowHtml(p, weeks); }).join('');
   }
   function openHistoryModal(tenantId){
     historyModalTenantId = tenantId;
