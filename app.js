@@ -659,15 +659,29 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
         '<span style="display:flex;align-items:center;gap:8px;font-weight:600;">'+money(p.amount)+
         badge('neutral','Bond deduction')+'</span></div>';
     }
-    var week = (weeks && weeks[p.id]) || 'Sin semana asignada';
-    return '<div class="history-row"><span style="flex:1;min-width:0;">'+fullDate(p.date)+
-        '<div style="font-size:12px;color:var(--text-faint);margin-top:2px;">Semana: '+week+'</div>'+
-        byLineHtml([['Recorded', actorOf('payments', p.id, 'created')], ['receipt', p.receiptPath ? rentReceiptActor(p, p.receiptPath) : null]])+'</span>'+
-      '<span style="display:flex;align-items:center;gap:6px;font-weight:600;white-space:nowrap;flex-shrink:0;">'+money(p.amount)+
-      paymentReceiptIconsHtml(p)+
-      '<button class="del" title="Correct this payment" style="color:var(--text-dim);" onclick="startEditPayment(\''+p.id+'\')">✎</button>'+
-      '<button class="del" title="Delete payment" aria-label="Delete payment" onclick="removePaymentAndRefresh(\''+p.id+'\')">'+TRASH_ICON+'</button></span></div>';
+    // One card per payment: which week(s) it paid and when each was due, when it was paid,
+    // how much, the receipt, and the edit/delete actions — each on its own line.
+    var covered = (weeks && weeks[p.id]) || [];
+    var weeksHtml = covered.length ? covered.map(function(w){
+      var late = daysBetween(w.dueDate, p.date);
+      var tag = late > 0 ? badge('overdue', late + (late === 1 ? ' day late' : ' days late'))
+                         : badge('paid', late < 0 ? 'Early' : 'On time');
+      return '<div class="ph-week"><span class="ph-week-name">Week '+shortDate(w.start)+' – '+shortDate(w.end)+'</span>'+
+        '<span class="ph-due">Due '+shortDate(w.dueDate)+'</span>'+tag+'</div>';
+    }).join('') : '<div class="ph-week"><span class="ph-week-name">Not matched to a rent week</span></div>';
+    return '<div class="ph-card">'+
+      '<div class="ph-top"><span class="ph-paid">Paid '+fullDate(p.date)+'</span><span class="ph-amount">'+money(p.amount)+'</span></div>'+
+      weeksHtml+
+      byLineHtml([['Recorded', actorOf('payments', p.id, 'created')], ['receipt', p.receiptPath ? rentReceiptActor(p, p.receiptPath) : null]])+
+      '<div class="ph-actions"><span class="ph-receipt">'+paymentReceiptIconsHtml(p)+
+        '<span class="ph-receipt-label">'+(p.receiptPath ? 'Receipt attached' : 'No receipt')+'</span></span>'+
+        '<span class="ph-edit">'+
+          '<button class="rcpt-btn" title="Correct this payment" aria-label="Correct this payment" onclick="startEditPayment(\''+p.id+'\')">'+PH_EDIT_ICON+'</button>'+
+          '<button class="rcpt-btn pay-del" title="Delete payment" aria-label="Delete payment" onclick="removePaymentAndRefresh(\''+p.id+'\')">'+TRASH_ICON+'</button>'+
+        '</span></div>'+
+    '</div>';
   }
+  var PH_EDIT_ICON = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
   var TRASH_ICON = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>';
   /** Receipt icon on a paid rent period (Payments page): view the transfer receipt if there is one
    *  (attached to the payment, or sent by the tenant with a confirmed report), otherwise upload it
@@ -793,7 +807,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
    *  startEditPayment/cancelEditPayment/saveEditedPayment so they don't clobber their own edit state. */
   /** Which rent week(s) each payment covers, using the same oldest-first allocation as the
    *  Payments tab (rentCharges), so the week shown matches what the payment settled.
-   *  → { paymentId: "01 Dec – 07 Dec, 08 Dec – 14 Dec" } */
+   *  → { paymentId: [{ start, end, dueDate }, …] } */
   function paymentWeekLabels(tenantId){
     var labels = {};
     var charges = rentCharges.filter(function(c){ return c.tenantId===tenantId; })
@@ -807,11 +821,12 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
         var take = Math.min(need, left);
         need -= take; left -= take;
         var id = pays[idx].id;
-        (labels[id] = labels[id] || []).push(shortDate(c.periodStart)+' – '+shortDate(c.periodEnd));
+        var list = (labels[id] = labels[id] || []);
+        if (!list.length || list[list.length-1].start !== c.periodStart)
+          list.push({ start: c.periodStart, end: c.periodEnd, dueDate: c.dueDate || c.periodStart });
         if (left <= 0.004){ idx++; left = idx < pays.length ? pays[idx].amount : 0; }
       }
     });
-    Object.keys(labels).forEach(function(k){ labels[k] = labels[k].join(', '); });
     return labels;
   }
   function renderHistoryModalBody(){
