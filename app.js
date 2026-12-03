@@ -755,7 +755,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       var path = await storageService.uploadReceipt(refPrefix(tenantOf(p.tenantId)) + 'rent', file);
       var saved = await paymentService.setReceipt(p.id, path);
       p.receiptPath = saved.receiptPath;
-      showToast(labelText === 'Change' ? 'Receipt replaced.' : 'Receipt attached.', 'success');
+      showToast('Receipt attached.', 'success');
       if (historyModalTenantId) renderHistoryModalBody();
       renderPreservingScroll();
     } catch(err){ showToast('Could not attach the receipt. ' + friendlyErrorMessage(err), 'error'); }
