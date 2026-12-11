@@ -10,7 +10,7 @@ import { supabase as realtimeClient, setViewOnly, VIEW_ONLY_MESSAGE } from './li
   function getLastLocalWriteAt(){ return realtimeClient.__lastLocalWriteAt || 0; }
 import * as propertyService from './services/propertyService.js?v=7';
 import * as roomService from './services/roomService.js?v=4';
-import * as tenantService from './services/tenantService.js?v=14';
+import * as tenantService from './services/tenantService.js?v=15';
 import * as bondService from './services/bondService.js?v=5';
 import * as rentScheduleService from './services/rentScheduleService.js';
 import * as paymentService from './services/paymentService.js?v=2';
@@ -4197,7 +4197,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     recent.forEach(function(b){ amt += b.amount; days += daysBetween(b.billingPeriodStart, b.billingPeriodEnd) + 1; });
     var houseDaily = days > 0 ? amt / days : 0;
     var propTenants = tenantsOfProperty(t.propertyId).concat(housemateStubs.filter(function(x){ return x.propertyId === t.propertyId; }));
-    var total = 0, n = 0, first = null, last = null;
+    var total = 0, n = 0, first = null, last = null, uncovered = false;
     // The leaving tenant is charged THROUGH their move-out day (leaving on the 3rd = billed to the
     // 3rd), the same way their last rent period is prorated up to and including that day.
     var present_ = function(x, d){ return x.id === t.id ? moveOutDayInclusive(t, d) : tenantOccupiesDay(x, d); };
@@ -4206,13 +4206,15 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       n++; if (!first) first = d; last = d;
       if (houseDaily > 0){
         var present = propTenants.filter(function(x){ return present_(x, d); });
-        var totalFactor = present.reduce(function(s,x){ return s + factorForDay(x, d); }, 0) || 1;
-        total += houseDaily * factorForDay(t, d) / totalFactor;
+        // A day with no period (null) weighs 0 — never 1.0; the estimate is flagged `uncovered` instead.
+        var totalFactor = present.reduce(function(s,x){ return s + (factorForDay(x, d) || 0); }, 0);
+        if (factorForDay(t, d) === null) uncovered = true;
+        if (totalFactor > 0) total += houseDaily * (factorForDay(t, d) || 0) / totalFactor;
       } else {
         total += personalDailyRate;
       }
     }
-    return { amount: total, days: n, dailyRate: n ? total / n : 0, from: first, to: last };
+    return { amount: total, days: n, dailyRate: n ? total / n : 0, from: first, to: last, uncovered: uncovered };
   }
   /** Like tenantOccupiesDay, but the move-out day itself counts (used for what a leaving tenant
    *  is charged in their move-out settlement). */
@@ -7860,6 +7862,14 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
           ', reviewed and confirmed before splitting' + (reviewWarnings.length ? ' (' + reviewWarnings.length + ' check' + (reviewWarnings.length === 1 ? '' : 's') + ' confirmed against the bill).' : '.')
     });
 
+    // The bill is split by occupancy factor as soon as it is saved: block it BEFORE anything is created
+    // when a tenant has days in the period with no occupancy period configured.
+    var reviewGap = draftBill.billingPeriodStart && draftBill.billingPeriodEnd ? firstUncoveredForBill(draftBill) : null;
+    if (reviewGap){
+      errorEl.textContent = 'Could not save this bill. ' + uncoveredMessage(reviewGap);
+      errorEl.hidden = false; flagReviewError(errorEl);
+      return;
+    }
     var saveBtn = document.querySelector('#review-modal .mini-btn.primary');
     var originalLabel = saveBtn ? saveBtn.textContent : '';
     if (saveBtn){ saveBtn.disabled = true; saveBtn.textContent = 'Saving…'; }
@@ -8021,16 +8031,50 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
   }
 
   /** The bill occupancy factor that applies to tenant `t` on `dayIso` (YYYY-MM-DD): the factor of the
-   *  last factorHistory entry whose date is <= that day; before the first entry, the first entry's factor;
-   *  with no history, the tenant's current billOccupancyFactor (or 1). Works for housemate stubs too. */
+   *  period in factorHistory ({from, to, factor}; to null = open-ended; both ends inclusive) that contains
+   *  that day. Factor 0 is valid (present, pays no share). Returns null when no period covers the day —
+   *  callers must treat null as "not configured" (see uncoveredDays), NEVER as 1.0. Works for housemate stubs too. */
   function factorForDay(t, dayIso){
     var h = t && t.factorHistory;
-    if (h && h.length){
-      var f = h[0].factor;
-      for (var i=0; i<h.length; i++){ if (h[i].from <= dayIso) f = h[i].factor; else break; }
-      return f || 1;
+    if (!h) return null;
+    for (var i=0; i<h.length; i++){
+      if (h[i].from <= dayIso && (!h[i].to || dayIso <= h[i].to)) return h[i].factor;
     }
-    return (t && t.billOccupancyFactor) || 1;
+    return null;
+  }
+
+  /** Days in [fromIso, toIso] (inclusive) on which `tenant` is in their stay (tenantOccupiesDay) but no
+   *  occupancy period covers the day. Returns the day ISO strings, oldest first (empty = fully configured). */
+  function uncoveredDays(tenant, fromIso, toIso){
+    var out = [];
+    if (!tenant || !fromIso || !toIso) return out;
+    for (var d = fromIso; d <= toIso; d = stepDateIso(d, 1)){
+      if (tenantOccupiesDay(tenant, d) && factorForDay(tenant, d) === null) out.push(d);
+    }
+    return out;
+  }
+  /** First run of consecutive days in a sorted list of day ISOs -> { from, to } (null for an empty list). */
+  function firstDayRange(days){
+    if (!days.length) return null;
+    var to = days[0];
+    for (var i=1; i<days.length && days[i] === stepDateIso(to, 1); i++) to = days[i];
+    return { from: days[0], to: to };
+  }
+  /** First tenant of the bill's property with uncovered days inside the bill's period, as
+   *  { tenant, from, to } (first gap range only); null when every present tenant is configured.
+   *  `skipTenantIds` ({id:true}): tenants whose factor is set by hand for the whole bill (an override). */
+  function firstUncoveredForBill(bill, skipTenantIds){
+    var list = tenantsOfProperty(bill.propertyId);
+    for (var i=0; i<list.length; i++){
+      if (skipTenantIds && skipTenantIds[list[i].id]) continue;
+      var r = firstDayRange(uncoveredDays(list[i], bill.billingPeriodStart, bill.billingPeriodEnd));
+      if (r) return { tenant: list[i], from: r.from, to: r.to };
+    }
+    return null;
+  }
+  function uncoveredMessage(gap){
+    return gap.tenant.fullName + ' has no bill occupancy factor for ' + shortDate(gap.from) +
+      (gap.to !== gap.from ? ' – ' + shortDate(gap.to) : '') + '. Add a period in the tenant\'s form first.';
   }
 
   /** Day-by-day allocation, by ROOM — not by tenant. Each day, the bill's daily cost is
@@ -8090,8 +8134,11 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     // factorOverrides: { tenantId: factor } set by hand in the allocation modal for this bill only
     // (the tenant's own default factor isn't changed).
     // An override is flat for the whole bill; otherwise the factor in force on that day is used.
+    // A day with no period is null here: it weighs 0 in this preview (the allocate modal warns and
+    // confirmAllocation / autoAllocateNewBill refuse to save it — it is never counted as 1.0).
     function factorOf(t, dayIso){
-      return (factorOverrides && factorOverrides[t.id] != null) ? factorOverrides[t.id] : factorForDay(t, dayIso);
+      var f = (factorOverrides && factorOverrides[t.id] != null) ? factorOverrides[t.id] : factorForDay(t, dayIso);
+      return f === null ? 0 : f;
     }
     var totalDays = daysBetween(bill.billingPeriodStart, bill.billingPeriodEnd) + 1;
     var propTenants = tenantsOfProperty(bill.propertyId);
@@ -8115,7 +8162,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       // Informational snapshot: the factor at the bill period's end (or the flat override if one was set);
       // the split itself used the per-day factors above.
       return { tenantId: tenantId, name: t ? t.fullName : tenantId,
-        occupancyFactor: t ? factorOf(t, bill.billingPeriodEnd) : 1, amount: round2(totals[tenantId]) };
+        occupancyFactor: t ? factorOf(t, bill.billingPeriodEnd) : 0, amount: round2(totals[tenantId]) };
     });
     if (adminTotal > 0.004) rows.push(adminAllocationRow(adminTotal));
     return fixRoundingRemainder(rows, bill.amount);
@@ -8158,6 +8205,9 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
   async function autoAllocateNewBill(newBill){
     var propTenantsForBill = tenantsOfProperty(newBill.propertyId);
     if (propTenantsForBill.length > 0){
+      // Refuse to split days that have no occupancy period (see firstUncoveredForBill): nothing is saved.
+      var autoGap = firstUncoveredForBill(newBill);
+      if (autoGap) throw new Error(uncoveredMessage(autoGap));
       var autoRows = computeAllocationRows(newBill, 'occupancy');
       // Same snapshot rule as confirmAllocation's manual "By occupancy factor" save: every
       // non-admin row carries the factor actually used, and the bill-wide total those factors
@@ -8165,14 +8215,14 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       // 2026-09-27-bill-occupancy-factor-design.md §4). Tenants with the default factor (1.0)
       // produce identical amounts to the old 'days' default, so this is a safe default switch.
       var totalFactorForBill = round2(autoRows.filter(function(r){ return !r.isAdmin; })
-        .reduce(function(s,r){ return s + (r.occupancyFactor || 1); }, 0));
+        .reduce(function(s,r){ return s + (r.occupancyFactor != null ? r.occupancyFactor : 0); }, 0));
       var allocRows = autoRows.map(function(r){
         if (r.isAdmin) return { tenantId:null, isAdmin:true, amount:round2(r.amount), paid:true, paidDate:TODAY,
           occupancyFactor:null, totalOccupancyFactor:null };
         var amt = round2(r.amount);
         var owesNothing = amt <= 0;
         return { tenantId:r.tenantId, amount:amt, paid:owesNothing, paidDate: owesNothing ? TODAY : null,
-          occupancyFactor: r.occupancyFactor || 1, totalOccupancyFactor: totalFactorForBill };
+          occupancyFactor: r.occupancyFactor != null ? r.occupancyFactor : 0, totalOccupancyFactor: totalFactorForBill };
       });
       var savedAllocations = await billAllocationService.replaceForBill(newBill.id, allocRows);
       newBill.allocationMethod = 'occupancy';
@@ -8231,6 +8281,14 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
           status: 'pending',
           notes: 'Auto-generated recurring bill (' + tpl.provider + ').'
         };
+        // Checked BEFORE creating the bill, so a blocked template doesn't leave an unallocated bill behind
+        // (and doesn't create a duplicate on every retry).
+        var recurringGap = firstUncoveredForBill(draftBill);
+        if (recurringGap){
+          console.error('generateDueRecurringBills: not generated for', tpl.provider, '-', uncoveredMessage(recurringGap));
+          showToast('Recurring ' + tpl.provider + ' bill not created. ' + uncoveredMessage(recurringGap), 'error');
+          break;
+        }
         try {
           var newBill = await billService.create(draftBill);
           newBill = await autoAllocateNewBill(newBill);
@@ -8454,6 +8512,12 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     var note = ALLOCATION_METHOD_NOTES[allocationDraft.method] || '';
     if (hasAdminRow) note += ' The Administrator row is the part you cover yourself — the tenants only split what\'s left.';
     document.getElementById('allocate-method-note').textContent = note;
+    // Warning banner: only for the occupancy split, and only for tenants whose factor is not set by hand for this bill.
+    var gapEl = document.getElementById('allocate-gap-warning');
+    var gapBill = billOf(allocationDraft.billId);
+    var gap = (allocationDraft.method === 'occupancy' && gapBill) ? firstUncoveredForBill(gapBill, allocationDraft.factorOverrides) : null;
+    gapEl.textContent = gap ? ('Cannot be saved yet: ' + uncoveredMessage(gap)) : '';
+    gapEl.hidden = !gap;
     document.getElementById('allocate-admin-toggle').innerHTML = hasAdminRow
       ? '<button class="mini-btn" type="button" onclick="toggleAllocationAdmin()">− Remove yourself as a payer</button>'
       : '<button class="mini-btn" type="button" onclick="toggleAllocationAdmin()">+ Add yourself (the admin) as a payer</button>';
@@ -8502,6 +8566,15 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       errorEl.textContent = 'The total allocated must match the bill amount before you confirm.';
       errorEl.hidden = false;
       return;
+    }
+    // By occupancy factor: days inside a stay with no occupancy period are never guessed — refuse to save.
+    if (allocationDraft.method === 'occupancy'){
+      var confirmGap = firstUncoveredForBill(bill, allocationDraft.factorOverrides);
+      if (confirmGap){
+        errorEl.textContent = uncoveredMessage(confirmGap);
+        errorEl.hidden = false;
+        return;
+      }
     }
     // replaceForBill deletes every existing allocation row and inserts new ones with new ids —
     // payment_reports.allocation_id is ON DELETE CASCADE, so re-allocating while a tenant's
@@ -18446,6 +18519,74 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     var freq = document.getElementById('tenant-rent-frequency').value;
     document.getElementById('tenant-payment-day').innerHTML = paymentDayOptionsHtml(freq, freq==='monthly'?1:1);
   }
+  /* ---------- Tenant form: bill occupancy periods ---------- */
+  var tenantPeriodRows = []; // [{ id (null = not saved yet), from, to ('' = open-ended), factor (string while editing) }]
+  function renderTenantPeriodRows(){
+    var el = document.getElementById('tenant-occupancy-periods');
+    el.innerHTML = '<div class="form-hint" style="display:grid;grid-template-columns:1fr 1fr 70px;gap:6px;margin:0 0 4px;"><span>From</span><span>To (optional)</span><span>Factor</span></div>' +
+      tenantPeriodRows.map(function(r, i){
+        return '<div class="tenant-period-row" style="display:flex;gap:6px;align-items:center;margin:0 0 6px;">' +
+          '<input class="tp-from" type="date" aria-label="Period from" value="'+esc(r.from||'')+'" oninput="onTenantPeriodInput()" style="flex:1;min-width:0;" />' +
+          '<input class="tp-to" type="date" aria-label="Period to (empty = open-ended)" value="'+esc(r.to||'')+'" oninput="onTenantPeriodInput()" style="flex:1;min-width:0;" />' +
+          '<input class="tp-factor" type="number" min="0" step="0.1" aria-label="Factor" value="'+esc(r.factor)+'" oninput="onTenantPeriodInput()" style="width:70px;" />' +
+          // Saved periods are history: they can be edited but not removed from the list.
+          (r.id ? '' : '<button class="mini-btn" type="button" onclick="removeTenantPeriodRow('+i+')">Remove</button>') +
+          '</div>';
+      }).join('');
+    updateTenantPeriodGapWarning();
+  }
+  function syncTenantPeriodRowsFromDom(){
+    document.querySelectorAll('#tenant-occupancy-periods .tenant-period-row').forEach(function(row, i){
+      if (!tenantPeriodRows[i]) return;
+      tenantPeriodRows[i].from = row.querySelector('.tp-from').value;
+      tenantPeriodRows[i].to = row.querySelector('.tp-to').value;
+      tenantPeriodRows[i].factor = row.querySelector('.tp-factor').value;
+    });
+  }
+  function addTenantPeriodRow(){
+    syncTenantPeriodRowsFromDom();
+    // Suggest the day after the last period ends (or the move-in date when there is none / it is open).
+    var last = tenantPeriodRows.length ? tenantPeriodRows[tenantPeriodRows.length-1] : null;
+    var from = (last && last.to) ? stepDateIso(last.to, 1) : (document.getElementById('tenant-movein').value || TODAY);
+    tenantPeriodRows.push({ id:null, from:from, to:'', factor:'1' });
+    renderTenantPeriodRows();
+  }
+  function removeTenantPeriodRow(i){
+    syncTenantPeriodRowsFromDom();
+    if (tenantPeriodRows[i] && !tenantPeriodRows[i].id) tenantPeriodRows.splice(i, 1);
+    renderTenantPeriodRows();
+  }
+  function onTenantPeriodInput(){
+    syncTenantPeriodRowsFromDom();
+    updateTenantPeriodGapWarning();
+  }
+  /** The form's periods as [{id, from, to, factor}] with factor as a number (NaN when not a number). */
+  function tenantPeriodsFromForm(){
+    syncTenantPeriodRowsFromDom();
+    return tenantPeriodRows.map(function(r){
+      return { id:r.id, from:r.from, to:r.to || null, factor:(String(r.factor).trim() === '' ? NaN : Number(r.factor)) };
+    });
+  }
+  /** Small warning under the periods when the tenant's stay (move-in to the day before move-out, or to
+   *  today when there is no move-out date) has days no period covers. */
+  function updateTenantPeriodGapWarning(){
+    var el = document.getElementById('tenant-occupancy-gap-warning');
+    if (!el) return;
+    var moveIn = document.getElementById('tenant-movein').value;
+    var out = document.getElementById('tenant-moveout-actual').value || document.getElementById('tenant-moveout-expected').value;
+    var valid = tenantPeriodsFromForm().filter(function(p){ return /^\d{4}-\d{2}-\d{2}$/.test(p.from || '') && isFinite(p.factor) && (!p.to || p.to >= p.from); });
+    var probe = { moveInDate: moveIn, expectedMoveOutDate: out || null, actualMoveOutDate: null,
+      factorHistory: valid.map(function(p){ return { from:p.from, to:p.to, factor:p.factor }; }) };
+    var days = moveIn ? uncoveredDays(probe, moveIn, out ? stepDateIso(out, -1) : TODAY) : [];
+    var gap = firstDayRange(days);
+    el.textContent = gap ? ('No factor for ' + shortDate(gap.from) + (gap.to !== gap.from ? ' – ' + shortDate(gap.to) : '') +
+      (days.length > daysBetween(gap.from, gap.to) + 1 ? ' (and other days)' : '') +
+      ' of this stay. Bills that include those days can\'t be split until a period covers them.') : '';
+    el.hidden = !gap;
+  }
+  window.addTenantPeriodRow = addTenantPeriodRow;
+  window.removeTenantPeriodRow = removeTenantPeriodRow;
+  window.onTenantPeriodInput = onTenantPeriodInput;
   function openTenantModal(tenantId, opts){
     tenantModalEditId = tenantId || null;
     var t = tenantId ? tenantOf(tenantId) : null;
@@ -18466,11 +18607,11 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     document.getElementById('tenant-excluded-billtypes').innerHTML = BILL_TYPES.map(function(bt){
       return '<label><input type="checkbox" value="'+bt+'"'+(excluded.indexOf(bt)>=0?' checked':'')+'/><span>'+esc(billTypeLabel(bt))+'</span></label>';
     }).join('');
-    document.getElementById('tenant-occupancy-factor').value = (t && t.billOccupancyFactor > 0) ? t.billOccupancyFactor : 1;
-    // "Factor applies from": the latest history entry's date when editing, else the move-in date.
-    var factorFromDefault = (t && t.factorHistory && t.factorHistory.length) ? t.factorHistory[t.factorHistory.length-1].from
-      : (t ? t.moveInDate : (document.getElementById('tenant-movein').value || TODAY));
-    document.getElementById('tenant-occupancy-from').value = factorFromDefault;
+    // Occupancy periods: the saved ones, or one open period from the move-in date (factor 1) to start from.
+    tenantPeriodRows = (t && t.factorHistory && t.factorHistory.length)
+      ? t.factorHistory.map(function(h){ return { id:h.id || null, from:h.from, to:h.to || '', factor:String(h.factor) }; })
+      : [{ id:null, from:(t ? t.moveInDate : (document.getElementById('tenant-movein').value || TODAY)), to:'', factor:'1' }];
+    renderTenantPeriodRows();
     document.getElementById('tenant-notes').value = t ? (t.notes||'') : '';
     document.getElementById('tenant-modal-error').hidden = true;
     document.getElementById('tenant-modal').hidden = false;
@@ -18493,8 +18634,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     var paymentDay = parseInt(document.getElementById('tenant-payment-day').value, 10);
     var notes = document.getElementById('tenant-notes').value.trim();
     var excludedBillTypes = Array.prototype.slice.call(document.querySelectorAll('#tenant-excluded-billtypes input:checked')).map(function(el){ return el.value; });
-    var billOccupancyFactor = parseFloat(document.getElementById('tenant-occupancy-factor').value);
-    var occupancyFrom = document.getElementById('tenant-occupancy-from').value;
+    var periods = tenantPeriodsFromForm();
     var errorEl = document.getElementById('tenant-modal-error');
 
     if (!fullName || !propertyId || !roomId || !moveInDate || !isFinite(rentAmount) || rentAmount<0 || !isFinite(paymentDay)){
@@ -18502,13 +18642,10 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       errorEl.hidden = false;
       return;
     }
-    if (!isFinite(billOccupancyFactor) || billOccupancyFactor <= 0){
-      errorEl.textContent = 'Bill occupancy factor must be a number greater than 0.';
-      errorEl.hidden = false;
-      return;
-    }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(occupancyFrom) || isNaN(new Date(occupancyFrom + 'T00:00:00Z').getTime())){
-      errorEl.textContent = 'Choose the date the bill occupancy factor applies from.';
+    var periodsError = periods.some(function(p){ return !isFinite(p.factor); })
+      ? 'Every occupancy period needs a factor (a number, 0 or more).' : tenantService.validatePeriods(periods);
+    if (periodsError){
+      errorEl.textContent = periodsError;
       errorEl.hidden = false;
       return;
     }
@@ -18540,7 +18677,8 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
 
     var draft = { fullName:fullName, propertyId:propertyId, roomId:roomId, moveInDate:moveInDate,
       rentAmount:rentAmount, rentFrequency:rentFrequency, paymentDay:paymentDay, excludedBillTypes:excludedBillTypes,
-      billOccupancyFactor:billOccupancyFactor };
+      // tenants.bill_occupancy_factor is only the "current" copy; tenantService.savePeriods keeps it in sync.
+      billOccupancyFactor:(tenantModalEditId && tenantOf(tenantModalEditId)) ? tenantOf(tenantModalEditId).billOccupancyFactor : 1 };
     if (phone) draft.phone = phone;
     if (email) draft.email = email;
     if (expectedMoveOutDate) draft.expectedMoveOutDate = expectedMoveOutDate;
@@ -18581,12 +18719,11 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
         }
       }
 
-      // Dated occupancy factor: record a history row when the factor or its start date changed.
-      var lastFactor = (tenantObj.factorHistory && tenantObj.factorHistory.length) ? tenantObj.factorHistory[tenantObj.factorHistory.length-1] : null;
-      if (!lastFactor || lastFactor.factor !== billOccupancyFactor || lastFactor.from !== occupancyFrom){
-        tenantObj.factorHistory = await tenantService.setOccupancyFactorFrom(tenantObj.id, billOccupancyFactor, occupancyFrom);
-        tenantObj.billOccupancyFactor = tenantObj.factorHistory[tenantObj.factorHistory.length-1].factor;
-      }
+      // Occupancy periods: send the full list (savePeriods updates, inserts and never deletes past periods).
+      // Every create/update/delete is logged by the audit trigger on tenant_bill_occupancy_factors.
+      tenantObj.factorHistory = await tenantService.savePeriods(tenantObj.id, periods, TODAY);
+      var currentPeriod = tenantObj.factorHistory.filter(function(h){ return h.from <= TODAY && (!h.to || h.to >= TODAY); })[0];
+      if (currentPeriod && currentPeriod.factor > 0) tenantObj.billOccupancyFactor = currentPeriod.factor;
 
       // rentService reads from rentSchedules, not directly from tenant.rentAmount/rentFrequency:
       // the tenant's schedule needs to stay in sync with what's saved here.
