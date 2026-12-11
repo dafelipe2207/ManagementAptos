@@ -4206,8 +4206,8 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       n++; if (!first) first = d; last = d;
       if (houseDaily > 0){
         var present = propTenants.filter(function(x){ return present_(x, d); });
-        var totalFactor = present.reduce(function(s,x){ return s + (x.billOccupancyFactor || 1); }, 0) || 1;
-        total += houseDaily * (t.billOccupancyFactor || 1) / totalFactor;
+        var totalFactor = present.reduce(function(s,x){ return s + factorForDay(x, d); }, 0) || 1;
+        total += houseDaily * factorForDay(t, d) / totalFactor;
       } else {
         total += personalDailyRate;
       }
@@ -4522,6 +4522,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     if (t.expectedMoveOutDate) draft.expectedMoveOutDate = t.expectedMoveOutDate;
     if (t.actualMoveOutDate) draft.actualMoveOutDate = t.actualMoveOutDate;
     if (t.notes) draft.notes = t.notes;
+    if (t.factorHistory) draft.factorHistory = t.factorHistory; // ignored by tenantService.toRow
     return draft;
   }
 
@@ -8019,6 +8020,19 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     return true;
   }
 
+  /** The bill occupancy factor that applies to tenant `t` on `dayIso` (YYYY-MM-DD): the factor of the
+   *  last factorHistory entry whose date is <= that day; before the first entry, the first entry's factor;
+   *  with no history, the tenant's current billOccupancyFactor (or 1). Works for housemate stubs too. */
+  function factorForDay(t, dayIso){
+    var h = t && t.factorHistory;
+    if (h && h.length){
+      var f = h[0].factor;
+      for (var i=0; i<h.length; i++){ if (h[i].from <= dayIso) f = h[i].factor; else break; }
+      return f || 1;
+    }
+    return (t && t.billOccupancyFactor) || 1;
+  }
+
   /** Day-by-day allocation, by ROOM — not by tenant. Each day, the bill's daily cost is
    *  divided among the rooms that were occupied on THAT day (not among the property's
    *  total rooms, nor among the total number of people). If two tenants share the
@@ -8075,8 +8089,9 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
   function computeOccupancyFactorAllocationRows(bill, factorOverrides){
     // factorOverrides: { tenantId: factor } set by hand in the allocation modal for this bill only
     // (the tenant's own default factor isn't changed).
-    function factorOf(t){
-      return (factorOverrides && factorOverrides[t.id] != null) ? factorOverrides[t.id] : (t.billOccupancyFactor || 1);
+    // An override is flat for the whole bill; otherwise the factor in force on that day is used.
+    function factorOf(t, dayIso){
+      return (factorOverrides && factorOverrides[t.id] != null) ? factorOverrides[t.id] : factorForDay(t, dayIso);
     }
     var totalDays = daysBetween(bill.billingPeriodStart, bill.billingPeriodEnd) + 1;
     var propTenants = tenantsOfProperty(bill.propertyId);
@@ -8087,18 +8102,20 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       var dayIso = stepDateIso(bill.billingPeriodStart, i);
       var present = propTenants.filter(function(t){ return tenantOccupiesDay(t, dayIso); });
       if (present.length === 0){ adminTotal += dailyCost; continue; }
-      var totalFactor = present.reduce(function(s,t){ return s + factorOf(t); }, 0);
+      var totalFactor = present.reduce(function(s,t){ return s + factorOf(t, dayIso); }, 0);
       if (totalFactor <= 0){ adminTotal += dailyCost; continue; }
       present.forEach(function(t){
-        var share = dailyCost * factorOf(t) / totalFactor;
+        var share = dailyCost * factorOf(t, dayIso) / totalFactor;
         if (isTenantExcludedFromBillType(t, bill.billType)) adminTotal += share;
         else totals[t.id] = (totals[t.id] || 0) + share;
       });
     }
     var rows = Object.keys(totals).map(function(tenantId){
       var t = tenantOf(tenantId);
+      // Informational snapshot: the factor at the bill period's end (or the flat override if one was set);
+      // the split itself used the per-day factors above.
       return { tenantId: tenantId, name: t ? t.fullName : tenantId,
-        occupancyFactor: t ? factorOf(t) : 1, amount: round2(totals[tenantId]) };
+        occupancyFactor: t ? factorOf(t, bill.billingPeriodEnd) : 1, amount: round2(totals[tenantId]) };
     });
     if (adminTotal > 0.004) rows.push(adminAllocationRow(adminTotal));
     return fixRoundingRemainder(rows, bill.amount);
@@ -12379,7 +12396,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
   function housemateStubsFrom(list, excludeIds){
     return (list || []).filter(function(x){ return excludeIds.indexOf(x.id) < 0 && x.rentAmount > 0; }).map(function(x, i){
       return { id:'housemate-'+i, propertyId:x.propertyId, moveInDate:x.moveInDate, expectedMoveOutDate:x.expectedMoveOutDate || null,
-        actualMoveOutDate:x.actualMoveOutDate || null, billOccupancyFactor:x.billOccupancyFactor || 1, rentAmount:x.rentAmount, stub:true };
+        actualMoveOutDate:x.actualMoveOutDate || null, billOccupancyFactor:x.billOccupancyFactor || 1, factorHistory:x.factorHistory || [], rentAmount:x.rentAmount, stub:true };
     });
   }
   var agencyCases = [], agencyLastCheck = null, staffDirectory = [], agencyUpdates = [];
@@ -18450,6 +18467,10 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       return '<label><input type="checkbox" value="'+bt+'"'+(excluded.indexOf(bt)>=0?' checked':'')+'/><span>'+esc(billTypeLabel(bt))+'</span></label>';
     }).join('');
     document.getElementById('tenant-occupancy-factor').value = (t && t.billOccupancyFactor > 0) ? t.billOccupancyFactor : 1;
+    // "Factor applies from": the latest history entry's date when editing, else the move-in date.
+    var factorFromDefault = (t && t.factorHistory && t.factorHistory.length) ? t.factorHistory[t.factorHistory.length-1].from
+      : (t ? t.moveInDate : (document.getElementById('tenant-movein').value || TODAY));
+    document.getElementById('tenant-occupancy-from').value = factorFromDefault;
     document.getElementById('tenant-notes').value = t ? (t.notes||'') : '';
     document.getElementById('tenant-modal-error').hidden = true;
     document.getElementById('tenant-modal').hidden = false;
@@ -18473,6 +18494,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     var notes = document.getElementById('tenant-notes').value.trim();
     var excludedBillTypes = Array.prototype.slice.call(document.querySelectorAll('#tenant-excluded-billtypes input:checked')).map(function(el){ return el.value; });
     var billOccupancyFactor = parseFloat(document.getElementById('tenant-occupancy-factor').value);
+    var occupancyFrom = document.getElementById('tenant-occupancy-from').value;
     var errorEl = document.getElementById('tenant-modal-error');
 
     if (!fullName || !propertyId || !roomId || !moveInDate || !isFinite(rentAmount) || rentAmount<0 || !isFinite(paymentDay)){
@@ -18482,6 +18504,11 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     }
     if (!isFinite(billOccupancyFactor) || billOccupancyFactor <= 0){
       errorEl.textContent = 'Bill occupancy factor must be a number greater than 0.';
+      errorEl.hidden = false;
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(occupancyFrom) || isNaN(new Date(occupancyFrom + 'T00:00:00Z').getTime())){
+      errorEl.textContent = 'Choose the date the bill occupancy factor applies from.';
       errorEl.hidden = false;
       return;
     }
@@ -18539,6 +18566,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       } else {
         tenantObj = await tenantService.create(draft);
         tenants.push(tenantObj);
+        tenantObj.factorHistory = tenantObj.factorHistory || [];
         if (tenantObj.authUserId){
           try {
             await notificationService.notifyOnce(
@@ -18551,6 +18579,13 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
             );
           } catch(_e){ console.error('check-in notification failed', _e); }
         }
+      }
+
+      // Dated occupancy factor: record a history row when the factor or its start date changed.
+      var lastFactor = (tenantObj.factorHistory && tenantObj.factorHistory.length) ? tenantObj.factorHistory[tenantObj.factorHistory.length-1] : null;
+      if (!lastFactor || lastFactor.factor !== billOccupancyFactor || lastFactor.from !== occupancyFrom){
+        tenantObj.factorHistory = await tenantService.setOccupancyFactorFrom(tenantObj.id, billOccupancyFactor, occupancyFrom);
+        tenantObj.billOccupancyFactor = tenantObj.factorHistory[tenantObj.factorHistory.length-1].factor;
       }
 
       // rentService reads from rentSchedules, not directly from tenant.rentAmount/rentFrequency:

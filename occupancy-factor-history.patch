@@ -1,0 +1,281 @@
+diff --git a/app.js b/app.js
+index 1904f3e..9fa2683 100644
+--- a/app.js
++++ b/app.js
+@@ -4206,8 +4206,8 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
+       n++; if (!first) first = d; last = d;
+       if (houseDaily > 0){
+         var present = propTenants.filter(function(x){ return present_(x, d); });
+-        var totalFactor = present.reduce(function(s,x){ return s + (x.billOccupancyFactor || 1); }, 0) || 1;
+-        total += houseDaily * (t.billOccupancyFactor || 1) / totalFactor;
++        var totalFactor = present.reduce(function(s,x){ return s + factorForDay(x, d); }, 0) || 1;
++        total += houseDaily * factorForDay(t, d) / totalFactor;
+       } else {
+         total += personalDailyRate;
+       }
+@@ -4522,6 +4522,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
+     if (t.expectedMoveOutDate) draft.expectedMoveOutDate = t.expectedMoveOutDate;
+     if (t.actualMoveOutDate) draft.actualMoveOutDate = t.actualMoveOutDate;
+     if (t.notes) draft.notes = t.notes;
++    if (t.factorHistory) draft.factorHistory = t.factorHistory; // ignored by tenantService.toRow
+     return draft;
+   }
+ 
+@@ -8019,6 +8020,19 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
+     return true;
+   }
+ 
++  /** The bill occupancy factor that applies to tenant `t` on `dayIso` (YYYY-MM-DD): the factor of the
++   *  last factorHistory entry whose date is <= that day; before the first entry, the first entry's factor;
++   *  with no history, the tenant's current billOccupancyFactor (or 1). Works for housemate stubs too. */
++  function factorForDay(t, dayIso){
++    var h = t && t.factorHistory;
++    if (h && h.length){
++      var f = h[0].factor;
++      for (var i=0; i<h.length; i++){ if (h[i].from <= dayIso) f = h[i].factor; else break; }
++      return f || 1;
++    }
++    return (t && t.billOccupancyFactor) || 1;
++  }
++
+   /** Day-by-day allocation, by ROOM — not by tenant. Each day, the bill's daily cost is
+    *  divided among the rooms that were occupied on THAT day (not among the property's
+    *  total rooms, nor among the total number of people). If two tenants share the
+@@ -8075,8 +8089,9 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
+   function computeOccupancyFactorAllocationRows(bill, factorOverrides){
+     // factorOverrides: { tenantId: factor } set by hand in the allocation modal for this bill only
+     // (the tenant's own default factor isn't changed).
+-    function factorOf(t){
+-      return (factorOverrides && factorOverrides[t.id] != null) ? factorOverrides[t.id] : (t.billOccupancyFactor || 1);
++    // An override is flat for the whole bill; otherwise the factor in force on that day is used.
++    function factorOf(t, dayIso){
++      return (factorOverrides && factorOverrides[t.id] != null) ? factorOverrides[t.id] : factorForDay(t, dayIso);
+     }
+     var totalDays = daysBetween(bill.billingPeriodStart, bill.billingPeriodEnd) + 1;
+     var propTenants = tenantsOfProperty(bill.propertyId);
+@@ -8087,18 +8102,20 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
+       var dayIso = stepDateIso(bill.billingPeriodStart, i);
+       var present = propTenants.filter(function(t){ return tenantOccupiesDay(t, dayIso); });
+       if (present.length === 0){ adminTotal += dailyCost; continue; }
+-      var totalFactor = present.reduce(function(s,t){ return s + factorOf(t); }, 0);
++      var totalFactor = present.reduce(function(s,t){ return s + factorOf(t, dayIso); }, 0);
+       if (totalFactor <= 0){ adminTotal += dailyCost; continue; }
+       present.forEach(function(t){
+-        var share = dailyCost * factorOf(t) / totalFactor;
++        var share = dailyCost * factorOf(t, dayIso) / totalFactor;
+         if (isTenantExcludedFromBillType(t, bill.billType)) adminTotal += share;
+         else totals[t.id] = (totals[t.id] || 0) + share;
+       });
+     }
+     var rows = Object.keys(totals).map(function(tenantId){
+       var t = tenantOf(tenantId);
++      // Informational snapshot: the factor at the bill period's end (or the flat override if one was set);
++      // the split itself used the per-day factors above.
+       return { tenantId: tenantId, name: t ? t.fullName : tenantId,
+-        occupancyFactor: t ? factorOf(t) : 1, amount: round2(totals[tenantId]) };
++        occupancyFactor: t ? factorOf(t, bill.billingPeriodEnd) : 1, amount: round2(totals[tenantId]) };
+     });
+     if (adminTotal > 0.004) rows.push(adminAllocationRow(adminTotal));
+     return fixRoundingRemainder(rows, bill.amount);
+@@ -12379,7 +12396,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
+   function housemateStubsFrom(list, excludeIds){
+     return (list || []).filter(function(x){ return excludeIds.indexOf(x.id) < 0 && x.rentAmount > 0; }).map(function(x, i){
+       return { id:'housemate-'+i, propertyId:x.propertyId, moveInDate:x.moveInDate, expectedMoveOutDate:x.expectedMoveOutDate || null,
+-        actualMoveOutDate:x.actualMoveOutDate || null, billOccupancyFactor:x.billOccupancyFactor || 1, rentAmount:x.rentAmount, stub:true };
++        actualMoveOutDate:x.actualMoveOutDate || null, billOccupancyFactor:x.billOccupancyFactor || 1, factorHistory:x.factorHistory || [], rentAmount:x.rentAmount, stub:true };
+     });
+   }
+   var agencyCases = [], agencyLastCheck = null, staffDirectory = [], agencyUpdates = [];
+@@ -18450,6 +18467,10 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
+       return '<label><input type="checkbox" value="'+bt+'"'+(excluded.indexOf(bt)>=0?' checked':'')+'/><span>'+esc(billTypeLabel(bt))+'</span></label>';
+     }).join('');
+     document.getElementById('tenant-occupancy-factor').value = (t && t.billOccupancyFactor > 0) ? t.billOccupancyFactor : 1;
++    // "Factor applies from": the latest history entry's date when editing, else the move-in date.
++    var factorFromDefault = (t && t.factorHistory && t.factorHistory.length) ? t.factorHistory[t.factorHistory.length-1].from
++      : (t ? t.moveInDate : (document.getElementById('tenant-movein').value || TODAY));
++    document.getElementById('tenant-occupancy-from').value = factorFromDefault;
+     document.getElementById('tenant-notes').value = t ? (t.notes||'') : '';
+     document.getElementById('tenant-modal-error').hidden = true;
+     document.getElementById('tenant-modal').hidden = false;
+@@ -18473,6 +18494,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
+     var notes = document.getElementById('tenant-notes').value.trim();
+     var excludedBillTypes = Array.prototype.slice.call(document.querySelectorAll('#tenant-excluded-billtypes input:checked')).map(function(el){ return el.value; });
+     var billOccupancyFactor = parseFloat(document.getElementById('tenant-occupancy-factor').value);
++    var occupancyFrom = document.getElementById('tenant-occupancy-from').value;
+     var errorEl = document.getElementById('tenant-modal-error');
+ 
+     if (!fullName || !propertyId || !roomId || !moveInDate || !isFinite(rentAmount) || rentAmount<0 || !isFinite(paymentDay)){
+@@ -18485,6 +18507,11 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
+       errorEl.hidden = false;
+       return;
+     }
++    if (!/^\d{4}-\d{2}-\d{2}$/.test(occupancyFrom) || isNaN(new Date(occupancyFrom + 'T00:00:00Z').getTime())){
++      errorEl.textContent = 'Choose the date the bill occupancy factor applies from.';
++      errorEl.hidden = false;
++      return;
++    }
+     if (email && email.indexOf('@')===-1){
+       errorEl.textContent = "That email address doesn't look right.";
+       errorEl.hidden = false;
+@@ -18539,6 +18566,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
+       } else {
+         tenantObj = await tenantService.create(draft);
+         tenants.push(tenantObj);
++        tenantObj.factorHistory = tenantObj.factorHistory || [];
+         if (tenantObj.authUserId){
+           try {
+             await notificationService.notifyOnce(
+@@ -18553,6 +18581,13 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
+         }
+       }
+ 
++      // Dated occupancy factor: record a history row when the factor or its start date changed.
++      var lastFactor = (tenantObj.factorHistory && tenantObj.factorHistory.length) ? tenantObj.factorHistory[tenantObj.factorHistory.length-1] : null;
++      if (!lastFactor || lastFactor.factor !== billOccupancyFactor || lastFactor.from !== occupancyFrom){
++        tenantObj.factorHistory = await tenantService.setOccupancyFactorFrom(tenantObj.id, billOccupancyFactor, occupancyFrom);
++        tenantObj.billOccupancyFactor = tenantObj.factorHistory[tenantObj.factorHistory.length-1].factor;
++      }
++
+       // rentService reads from rentSchedules, not directly from tenant.rentAmount/rentFrequency:
+       // the tenant's schedule needs to stay in sync with what's saved here.
+       var schedule = rentSchedules.find(function(s){ return s.tenantId===tenantObj.id; });
+diff --git a/index.html b/index.html
+index 0b5da19..c1bd805 100644
+--- a/index.html
++++ b/index.html
+@@ -1202,6 +1202,10 @@
+         <input id="tenant-occupancy-factor" type="number" min="0.1" step="0.1" />
+         <p class="form-hint">How many people this tenant represents for splitting shared bills — 1.0 for one person, 2.0 for a couple, or any custom value.</p>
+       </div>
++      <div class="form-row"><label for="tenant-occupancy-from">Factor applies from</label>
++        <input id="tenant-occupancy-from" type="date" />
++        <p class="form-hint">Date this factor starts. Earlier days of a bill keep the factor that applied then.</p>
++      </div>
+       <div class="form-row"><label for="tenant-notes">Notes</label><textarea id="tenant-notes"></textarea></div>
+       <p id="tenant-modal-error" class="form-error" hidden></p>
+       <div class="modal-actions">
+diff --git a/services/tenantService.js b/services/tenantService.js
+index 6ee1912..3c8fdfc 100644
+--- a/services/tenantService.js
++++ b/services/tenantService.js
+@@ -70,7 +70,21 @@ function toRow(t) {
+ export async function getAll() {
+   const { data, error } = await supabase.from('tenants').select('*').order('created_at', { ascending: true });
+   if (error) throw error;
+-  return data.map(fromRow);
++  const list = data.map(fromRow);
++  // Dated bill occupancy factors, loaded in one query and attached as factorHistory (sorted by date).
++  // Empty = no history: callers fall back to billOccupancyFactor (see factorForDay in app.js).
++  const ids = list.map(function (t) { return t.id; });
++  const byTenant = {};
++  if (ids.length) {
++    const { data: hist, error: hErr } = await supabase.from('tenant_bill_occupancy_factors')
++      .select('tenant_id, factor, effective_from').in('tenant_id', ids).order('effective_from', { ascending: true });
++    if (hErr) throw hErr;
++    (hist || []).forEach(function (h) {
++      (byTenant[h.tenant_id] = byTenant[h.tenant_id] || []).push({ from: h.effective_from, factor: Number(h.factor) });
++    });
++  }
++  list.forEach(function (t) { t.factorHistory = byTenant[t.id] || []; });
++  return list;
+ }
+ 
+ export async function create(t) {
+@@ -88,6 +102,25 @@ export async function update(id, t) {
+   return fromRow(data);
+ }
+ 
++// Staff: set the bill occupancy factor that applies from `effectiveFrom` (YYYY-MM-DD) onwards. Upserts
++// one history row per (tenant, date), then keeps tenants.bill_occupancy_factor equal to the factor of the
++// latest-effective row. Returns the tenant's full history [{from, factor}] sorted by date.
++export async function setOccupancyFactorFrom(tenantId, factor, effectiveFrom) {
++  const { error } = await supabase.from('tenant_bill_occupancy_factors')
++    .upsert({ tenant_id: tenantId, factor: factor, effective_from: effectiveFrom }, { onConflict: 'tenant_id,effective_from' });
++  if (error) throw error;
++  const { data, error: selErr } = await supabase.from('tenant_bill_occupancy_factors')
++    .select('factor, effective_from').eq('tenant_id', tenantId).order('effective_from', { ascending: true });
++  if (selErr) throw selErr;
++  const history = (data || []).map(function (h) { return { from: h.effective_from, factor: Number(h.factor) }; });
++  if (history.length) {
++    const { error: updErr } = await supabase.from('tenants')
++      .update({ bill_occupancy_factor: history[history.length - 1].factor }).eq('id', tenantId);
++    if (updErr) throw updErr;
++  }
++  return history;
++}
++
+ export async function remove(id) {
+   return removeById('tenants', id);
+ }
+@@ -137,6 +170,9 @@ export async function getHousemateOccupancy() {
+       expectedMoveOutDate: r.expected_move_out_date || null,
+       actualMoveOutDate: r.actual_move_out_date || null,
+       billOccupancyFactor: Number(r.bill_occupancy_factor) || 1,
++      factorHistory: Array.isArray(r.factor_history)
++        ? r.factor_history.map(function (h) { return { from: h.from, factor: Number(h.factor) }; })
++        : [],
+       rentAmount: 1
+     };
+   });
+diff --git a/supabase/migrations/20261211_occupancy_factor_history.sql b/supabase/migrations/20261211_occupancy_factor_history.sql
+new file mode 100644
+index 0000000..db26643
+--- /dev/null
++++ b/supabase/migrations/20261211_occupancy_factor_history.sql
+@@ -0,0 +1,56 @@
++-- The bill occupancy factor (how many people a tenant represents when splitting shared bills) is now
++-- dated: a tenant can be 2.0 from 1 Jan and 1.0 from 15 Mar, and each day of a bill uses the factor in
++-- force that day (app.js factorForDay). tenants.bill_occupancy_factor stays as the "current" value
++-- (the latest-effective factor, kept in sync by tenantService.setOccupancyFactorFrom) so older code
++-- keeps working.
++create table if not exists public.tenant_bill_occupancy_factors (
++  id uuid primary key default gen_random_uuid(),
++  tenant_id uuid not null references public.tenants(id) on delete cascade,
++  factor numeric not null check (factor > 0),
++  effective_from date not null,
++  created_at timestamptz not null default now(),
++  unique (tenant_id, effective_from)
++);
++
++-- Seed the history with each tenant's current factor, effective from their move-in date.
++insert into public.tenant_bill_occupancy_factors (tenant_id, factor, effective_from)
++select t.id, t.bill_occupancy_factor, t.move_in_date
++from public.tenants t
++where t.bill_occupancy_factor > 0 and t.move_in_date is not null
++on conflict do nothing;
++
++alter table public.tenant_bill_occupancy_factors enable row level security;
++create policy tenant_bill_occupancy_factors_staff_select on public.tenant_bill_occupancy_factors for select
++  using (exists (select 1 from public.tenants t where t.id = tenant_bill_occupancy_factors.tenant_id and can_manage_property(t.property_id)));
++create policy tenant_bill_occupancy_factors_staff_insert on public.tenant_bill_occupancy_factors for insert
++  with check (exists (select 1 from public.tenants t where t.id = tenant_bill_occupancy_factors.tenant_id and can_manage_property(t.property_id)));
++create policy tenant_bill_occupancy_factors_staff_update on public.tenant_bill_occupancy_factors for update
++  using (exists (select 1 from public.tenants t where t.id = tenant_bill_occupancy_factors.tenant_id and can_manage_property(t.property_id)))
++  with check (exists (select 1 from public.tenants t where t.id = tenant_bill_occupancy_factors.tenant_id and can_manage_property(t.property_id)));
++create policy tenant_bill_occupancy_factors_staff_delete on public.tenant_bill_occupancy_factors for delete
++  using (exists (select 1 from public.tenants t where t.id = tenant_bill_occupancy_factors.tenant_id and can_manage_property(t.property_id)));
++-- A tenant can read their own history (housemates' history comes through my_housemates_occupancy()).
++create policy tenant_bill_occupancy_factors_tenant_select on public.tenant_bill_occupancy_factors for select
++  using (tenant_id = (select current_tenant_id()));
++grant select, insert, update, delete on public.tenant_bill_occupancy_factors to authenticated;
++
++-- Housemates' occupancy now also carries each one's factor history (return type changes -> drop first).
++drop function if exists public.my_housemates_occupancy();
++create function public.my_housemates_occupancy()
++returns table(property_id uuid, move_in_date date, expected_move_out_date date, actual_move_out_date date, bill_occupancy_factor numeric, factor_history jsonb)
++language sql
++stable
++security definer
++set search_path to 'public'
++as $function$
++  select t.property_id, t.move_in_date, t.expected_move_out_date, t.actual_move_out_date, t.bill_occupancy_factor,
++    coalesce((select jsonb_agg(jsonb_build_object('from', f.effective_from, 'factor', f.factor) order by f.effective_from)
++              from public.tenant_bill_occupancy_factors f where f.tenant_id = t.id), '[]'::jsonb) as factor_history
++  from tenants t
++  where current_tenant_id() is not null
++    and t.property_id = (select me.property_id from tenants me where me.id = current_tenant_id())
++    and t.id <> current_tenant_id()
++    and t.rent_amount > 0;
++$function$;
++revoke all on function public.my_housemates_occupancy() from public;
++grant execute on function public.my_housemates_occupancy() to authenticated;

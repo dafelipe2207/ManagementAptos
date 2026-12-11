@@ -70,7 +70,21 @@ function toRow(t) {
 export async function getAll() {
   const { data, error } = await supabase.from('tenants').select('*').order('created_at', { ascending: true });
   if (error) throw error;
-  return data.map(fromRow);
+  const list = data.map(fromRow);
+  // Dated bill occupancy factors, loaded in one query and attached as factorHistory (sorted by date).
+  // Empty = no history: callers fall back to billOccupancyFactor (see factorForDay in app.js).
+  const ids = list.map(function (t) { return t.id; });
+  const byTenant = {};
+  if (ids.length) {
+    const { data: hist, error: hErr } = await supabase.from('tenant_bill_occupancy_factors')
+      .select('tenant_id, factor, effective_from').in('tenant_id', ids).order('effective_from', { ascending: true });
+    if (hErr) throw hErr;
+    (hist || []).forEach(function (h) {
+      (byTenant[h.tenant_id] = byTenant[h.tenant_id] || []).push({ from: h.effective_from, factor: Number(h.factor) });
+    });
+  }
+  list.forEach(function (t) { t.factorHistory = byTenant[t.id] || []; });
+  return list;
 }
 
 export async function create(t) {
@@ -86,6 +100,25 @@ export async function update(id, t) {
   const { data, error } = await supabase.from('tenants').update(toRow(t)).eq('id', id).select().single();
   if (error) throw error;
   return fromRow(data);
+}
+
+// Staff: set the bill occupancy factor that applies from `effectiveFrom` (YYYY-MM-DD) onwards. Upserts
+// one history row per (tenant, date), then keeps tenants.bill_occupancy_factor equal to the factor of the
+// latest-effective row. Returns the tenant's full history [{from, factor}] sorted by date.
+export async function setOccupancyFactorFrom(tenantId, factor, effectiveFrom) {
+  const { error } = await supabase.from('tenant_bill_occupancy_factors')
+    .upsert({ tenant_id: tenantId, factor: factor, effective_from: effectiveFrom }, { onConflict: 'tenant_id,effective_from' });
+  if (error) throw error;
+  const { data, error: selErr } = await supabase.from('tenant_bill_occupancy_factors')
+    .select('factor, effective_from').eq('tenant_id', tenantId).order('effective_from', { ascending: true });
+  if (selErr) throw selErr;
+  const history = (data || []).map(function (h) { return { from: h.effective_from, factor: Number(h.factor) }; });
+  if (history.length) {
+    const { error: updErr } = await supabase.from('tenants')
+      .update({ bill_occupancy_factor: history[history.length - 1].factor }).eq('id', tenantId);
+    if (updErr) throw updErr;
+  }
+  return history;
 }
 
 export async function remove(id) {
@@ -137,6 +170,9 @@ export async function getHousemateOccupancy() {
       expectedMoveOutDate: r.expected_move_out_date || null,
       actualMoveOutDate: r.actual_move_out_date || null,
       billOccupancyFactor: Number(r.bill_occupancy_factor) || 1,
+      factorHistory: Array.isArray(r.factor_history)
+        ? r.factor_history.map(function (h) { return { from: h.from, factor: Number(h.factor) }; })
+        : [],
       rentAmount: 1
     };
   });

@@ -1202,6 +1202,10 @@
         <input id="tenant-occupancy-factor" type="number" min="0.1" step="0.1" />
         <p class="form-hint">How many people this tenant represents for splitting shared bills — 1.0 for one person, 2.0 for a couple, or any custom value.</p>
       </div>
+      <div class="form-row"><label for="tenant-occupancy-from">Factor applies from</label>
+        <input id="tenant-occupancy-from" type="date" />
+        <p class="form-hint">Date this factor starts. Earlier days of a bill keep the factor that applied then.</p>
+      </div>
       <div class="form-row"><label for="tenant-notes">Notes</label><textarea id="tenant-notes"></textarea></div>
       <p id="tenant-modal-error" class="form-error" hidden></p>
       <div class="modal-actions">
