@@ -8053,6 +8053,34 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     }
     return out;
   }
+  /** The periods inside [fromIso, toIso] on which tenant `t` has one constant bill occupancy factor:
+   *  consecutive days (while the tenant is present, tenantOccupiesDay) grouped by factor value ->
+   *  [{ from, to, factor }] (inclusive 'YYYY-MM-DD' ends), oldest first. Days with no period (null factor)
+   *  are skipped, like absent days. `flatFactor` (optional, a by-hand override) makes the factor constant.
+   *  Display only (group image / message) — never used for amounts. */
+  function factorSegments(t, fromIso, toIso, flatFactor){
+    var out = [];
+    if (!t || !fromIso || !toIso) return out;
+    var prev = null; // last day added to the open segment
+    for (var d = fromIso; d <= toIso; d = stepDateIso(d, 1)){
+      if (!tenantOccupiesDay(t, d)) continue;
+      var f = flatFactor != null ? flatFactor : factorForDay(t, d);
+      if (f === null) continue;
+      var last = out[out.length - 1];
+      if (last && last.factor === f && prev !== null && stepDateIso(prev, 1) === d) last.to = d;
+      else out.push({ from: d, to: d, factor: f });
+      prev = d;
+    }
+    return out;
+  }
+  /** "20–30 Nov" (same month), "28 Nov–3 Dec", or "5 Dec" — short "d Mon" via shortDate, no leading zero. */
+  function segmentRangeLabel(seg){
+    function noZero(x){ return x.replace(/^0/, ''); }
+    if (seg.from === seg.to) return noZero(shortDate(seg.from));
+    var a = shortDate(seg.from), b = shortDate(seg.to);
+    return a.slice(3) === b.slice(3) ? noZero(a.slice(0, 2)) + '–' + noZero(b) : noZero(a) + '–' + noZero(b);
+  }
+  function segmentLine(seg){ return segmentRangeLabel(seg) + ' · factor ' + Number(seg.factor).toFixed(1); }
   /** First run of consecutive days in a sorted list of day ISOs -> { from, to } (null for an empty list). */
   function firstDayRange(days){
     if (!days.length) return null;
@@ -8161,8 +8189,11 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       var t = tenantOf(tenantId);
       // Informational snapshot: the factor at the bill period's end (or the flat override if one was set);
       // the split itself used the per-day factors above.
+      // `segments`: the factor of each stretch of the bill period (display only; same per-day factors as the split).
+      var flat = (factorOverrides && factorOverrides[tenantId] != null) ? factorOverrides[tenantId] : null;
       return { tenantId: tenantId, name: t ? t.fullName : tenantId,
-        occupancyFactor: t ? factorOf(t, bill.billingPeriodEnd) : 0, amount: round2(totals[tenantId]) };
+        occupancyFactor: t ? factorOf(t, bill.billingPeriodEnd) : 0, amount: round2(totals[tenantId]),
+        segments: t ? factorSegments(t, bill.billingPeriodStart, bill.billingPeriodEnd, flat) : [] };
     });
     if (adminTotal > 0.004) rows.push(adminAllocationRow(adminTotal));
     return fixRoundingRemainder(rows, bill.amount);
@@ -10659,7 +10690,10 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
    *  "Name: $amount" line for each tenant with a share assigned (who has already paid is marked separately). */
   function billGroupWhatsAppMessage(bill, property, tenants){
     var lines = tenants.map(function(row){
-      return '• ' + row.name + (row.ref ? ' [' + row.ref + ']' : '') + ': ' + money(row.amount) + (row.paid ? ' (already paid)' : '');
+      var line = '• ' + row.name + (row.ref ? ' [' + row.ref + ']' : '') + ': ' + money(row.amount) + (row.paid ? ' (already paid)' : '');
+      // Different factors over the bill period: one indented line per period (single-factor tenants unchanged).
+      if (row.segments && row.segments.length > 1) line += '\n' + row.segments.map(function(sg){ return '   ' + segmentLine(sg); }).join('\n');
+      return line;
     });
     var propertyLabel = property ? (property.address || property.name) : 'the property';
     return 'Bill split for ' + (tenantProviderText(bill) ? billTypeLabel(bill.billType) + ' (' + bill.provider + ')' : billTypeLabel(bill.billType)) + ' — ' +
@@ -10793,6 +10827,18 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
    *  an image with each tenant's share on top and the bill itself below (page 1 of the PDF, or the
    *  photo), plus the message with the amounts, references and a link to the full bill. The admin
    *  copies each one and pastes it in the group (Ctrl+V), or on a phone shares both at once. */
+  /** Per-period factors for the group image/message. Saved bill_allocations only keep one frozen factor
+   *  (the one at the period's end), so the periods are rebuilt from the tenant's CURRENT factorHistory over the
+   *  bill's period. They're only trusted when the last period's factor equals the frozen one (otherwise the
+   *  factor was overridden by hand or the history changed since) — then null, i.e. the single-factor line.
+   *  Returns the segments only when there is more than one; otherwise null. */
+  function allocationFactorSegments(t, alloc, bill){
+    if (!t || !bill.billingPeriodStart || !bill.billingPeriodEnd || alloc.occupancyFactor == null) return null;
+    var segs = factorSegments(t, bill.billingPeriodStart, bill.billingPeriodEnd);
+    if (segs.length < 2) return null;
+    if (segs[segs.length - 1].factor !== Number(alloc.occupancyFactor)) return null;
+    return segs;
+  }
   async function sendBillToWhatsAppGroup(billId){
     var bill = billOf(billId);
     if (!bill || !bill.allocations || !bill.allocations.length){ showToast('Split this bill among the tenants first.', 'error'); return; }
@@ -10807,7 +10853,8 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
         // shown under each name on the group image so tenants can see how their share was worked out.
         days: (t && hasPeriod) ? occupiedDaysInRange(t, bill.billingPeriodStart, bill.billingPeriodEnd) : null,
         periodDays: periodDays,
-        factor: a.occupancyFactor != null ? Number(a.occupancyFactor) : null };
+        factor: a.occupancyFactor != null ? Number(a.occupancyFactor) : null,
+        segments: allocationFactorSegments(t, a, bill) };
     }).sort(function(x, y){ return x.name.localeCompare(y.name); });
     if (!rows.length){ showToast('No tenant shares on this bill to send.', 'error'); return; }
 
@@ -11319,7 +11366,10 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     }
     // Each tenant is a tile: name + ref on top, days/factor below, amount on the right with a
     // PAID / TO PAY tag under it (a paid share still shows how much was paid).
-    var rowH = 118, rowGap = 14, headerH = 250 + 120, tableH = rows.length * (rowH + rowGap) + 50, totalH = 90, footH = 70;
+    // More than one factor over the period: one detail line per period, +34px each (single factor stays 118).
+    function segCount(r){ return r.segments && r.segments.length > 1 ? r.segments.length : 0; }
+    function rowHeight(r){ return 118 + (segCount(r) ? (r.segments.length - 1) * 34 : 0); }
+    var rowGap = 14, headerH = 250 + 120, tableH = rows.reduce(function(s, r){ return s + rowHeight(r) + rowGap; }, 0) + 50, totalH = 90, footH = 70;
     var docH = docCanvas ? Math.round(docCanvas.height * (W - 2*pad) / docCanvas.width) + 70 : 0;
     var H = 32 + headerH + tableH + totalH + footH + docH + 40;
     var card = imageCard(W, H), g = card.g, rr = card.rr;
@@ -11349,6 +11399,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       g.fillStyle = fg; g.textAlign = 'center'; g.fillText(text, xRight - w/2, yTop + 26); g.textAlign = 'left';
     }
     rows.forEach(function(r){
+      var rowH = rowHeight(r);
       rr(L - 12, y, R - L + 24, rowH, 18, r.paid ? '#effaf3' : '#f6f7f9');
       var top = y + 48;
       g.fillStyle = '#1d2433'; g.font = '600 34px ' + font;
@@ -11357,8 +11408,14 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
         var w = g.measureText(r.name).width;
         g.fillStyle = '#6b7280'; g.font = '400 25px ' + font; g.fillText('ref ' + r.ref, L + 8 + w + 16, top);
       }
-      var detail = rowDetail(r);
-      if (detail){ g.fillStyle = '#4b5563'; g.font = '400 27px ' + font; g.fillText(detail, L + 8, top + 42); }
+      if (segCount(r)){
+        // "20–30 Nov · factor 2.0" per period, same style as the single detail line.
+        g.fillStyle = '#4b5563'; g.font = '400 27px ' + font;
+        r.segments.forEach(function(sg, i){ g.fillText(segmentLine(sg), L + 8, top + 42 + i * 34); });
+      } else {
+        var detail = rowDetail(r);
+        if (detail){ g.fillStyle = '#4b5563'; g.font = '400 27px ' + font; g.fillText(detail, L + 8, top + 42); }
+      }
       g.textAlign = 'right'; g.font = '800 38px ' + font; g.fillStyle = r.paid ? '#137a45' : '#1d2433';
       g.fillText(money(r.amount), R - 6, top); g.textAlign = 'left';
       if (r.paid) pill('PAID ✓', R - 6, top + 16, '#d3f2df', '#137a45');
