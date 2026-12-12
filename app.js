@@ -8486,7 +8486,12 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     // the admin already made); a tenant with no saved factor on this bill uses their default.
     var factorOverrides = {};
     (bill.allocations || []).forEach(function(a){
-      if (!a.isAdmin && a.tenantId && a.occupancyFactor != null && isFinite(Number(a.occupancyFactor))) factorOverrides[a.tenantId] = Number(a.occupancyFactor);
+      if (a.isAdmin || !a.tenantId || a.occupancyFactor == null || !isFinite(Number(a.occupancyFactor))) return;
+      // A tenant with factor periods: the day-by-day periods decide the factor, never the saved flat value
+      // (the saved row only keeps the factor at the period's end, from before / apart from the periods).
+      var tp = tenantOf(a.tenantId);
+      if (tp && tp.factorHistory && tp.factorHistory.length) return;
+      factorOverrides[a.tenantId] = Number(a.occupancyFactor);
     });
     allocationDraft = { billId: billId, method: 'occupancy', periodDays: totalDays, factorOverrides: factorOverrides,
       rows: computeAllocationRows(bill, 'occupancy', factorOverrides), savedRows: existingRows };
@@ -8574,11 +8579,14 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       : '<button class="mini-btn" type="button" onclick="toggleAllocationAdmin()">+ Add yourself (the admin) as a payer</button>';
     document.getElementById('allocate-rows').innerHTML = allocationDraft.rows.map(function(row, i){
       var f = row.occupancyFactor != null ? row.occupancyFactor : 1;
+      // Factor that varies within the bill (periods, no by-hand override): show each stretch instead of one number.
+      var segs = (!row.isAdmin && row.segments && row.segments.length > 1) ? row.segments : null;
+      var segText = segs ? segs.map(function(sg){ return Number(sg.factor).toFixed(1) + ' (' + segmentRangeLabel(sg) + ')'; }).join(' · ') : '';
       var metaText = row.isAdmin ? "Paid by you, not the tenants"
         : (allocationDraft.method === 'occupancy'
-          ? ('<span class="factor-step">Factor '+
+          ? ('<span class="factor-step"'+(segs ? ' title="Factor by period: '+esc(segText)+'" style="white-space:normal;"' : '')+'>Factor '+
               '<button type="button" aria-label="Lower factor" onclick="stepAllocationFactor(\''+row.tenantId+'\',-0.1)"'+(f <= 0 ? ' disabled' : '')+'>−</button>'+
-              '<b>'+f.toFixed(1)+'</b>'+
+              (segs ? '<b style="min-width:0;">'+esc(segText)+'</b>' : '<b>'+f.toFixed(1)+'</b>')+
               '<button type="button" aria-label="Raise factor" onclick="stepAllocationFactor(\''+row.tenantId+'\',0.1)"'+(f >= 10 ? ' disabled' : '')+'>+</button></span>')
           : (row.days+' / '+allocationDraft.periodDays+' days occupied'));
       return '<div class="alloc-row"><div class="who"><div>'+esc(row.name)+'</div>'+
