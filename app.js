@@ -6120,6 +6120,9 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     return out.sort(function(x,y){ return (x.bill.dueDate||'').localeCompare(y.bill.dueDate||''); });
   }
 
+  var paymentsOlderShown = {}; // tenantId -> how many older paid rows are expanded inline (in memory only)
+  window.showMoreOlderPayments = function(tenantId){ paymentsOlderShown[tenantId] = (paymentsOlderShown[tenantId] || 0) + 5; renderPreservingScroll(); };
+  window.showLessOlderPayments = function(tenantId){ delete paymentsOlderShown[tenantId]; renderPreservingScroll(); };
   var PAYMENTS_ROW_LIMIT = 5; // Payments tab: only the last 5 paid periods per tenant (due/overdue and upcoming are always all shown); the rest is in View history
 
   /** Was the tenant living at the property at any point during month 'YYYY-MM'? Moved in on
@@ -6281,16 +6284,33 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       if (!list.length) return '<p style="font-size:12.5px;color:var(--text-faint);margin:0;">'+emptyText+'</p>';
       return '<div class="field-list">'+list.map(rowFn).join('')+'</div>';
     }
-    /** Trims a list to the first N and, if more remain, adds a note + the link that
-     *  opens the full history — used ONLY for things already paid/resolved (never for
-     *  pending items, which are always shown in full via fullSection). */
+    /** Trims a list to the most recent N and, if more remain, adds a link that expands the
+     *  older ones INLINE, 5 more per click (no modal) — used ONLY for things already
+     *  paid/resolved (never for pending items, which are always shown in full via fullSection).
+     *  How many older rows are open lives in paymentsOlderShown (per tenant, not persisted). */
     function limitedSection(list, rowFn, emptyText, moreLabel, tenantId){
       if (!list.length) return '<p style="font-size:12.5px;color:var(--text-faint);margin:0;">'+emptyText+'</p>';
-      // always the MOST RECENT ones, whichever way the list is sorted
-      var shown = paymentsDateSort === 'asc' ? list.slice(-PAYMENTS_ROW_LIMIT) : list.slice(0, PAYMENTS_ROW_LIMIT);
+      var asc = paymentsDateSort === 'asc';
+      var older = Math.max(0, list.length - PAYMENTS_ROW_LIMIT);
+      var extra = Math.min(older, paymentsOlderShown[tenantId] || 0);
+      // always the MOST RECENT ones, whichever way the list is sorted; then the next-most-recent
+      // "extra" ones, kept in the same sort order (before the recent ones when sorted oldest first)
+      var shown = list;
+      if (older){
+        shown = asc ? list.slice(older - extra) : list.slice(0, PAYMENTS_ROW_LIMIT + extra);
+      }
       var html = '<div class="field-list">'+shown.map(rowFn).join('')+'</div>';
-      if (list.length > PAYMENTS_ROW_LIMIT){
-        html += '<button class="text-link" style="margin-top:4px;" onclick="openHistoryModal(\''+tenantId+'\')">'+(list.length-PAYMENTS_ROW_LIMIT)+' older payment'+(list.length-PAYMENTS_ROW_LIMIT===1?'':'s')+' — view history</button>';
+      var left = older - extra;
+      var btnStyle = 'style="margin-top:4px;display:inline-flex;align-items:center;gap:4px;"';
+      var chev = function(deg){ return svg('chevron','style="width:12px;height:12px;transform:rotate('+deg+'deg);"'); };
+      if (left > 0){
+        html += '<button class="text-link" '+btnStyle+' onclick="showMoreOlderPayments(\''+tenantId+'\')">'+chev(90)+
+          (extra === 0
+            ? left+' older payment'+(left===1?'':'s')+' — view history'
+            : 'Show '+Math.min(5,left)+' more · '+left+' remaining')+'</button>';
+      }
+      if (extra > 0){
+        html += ' <button class="text-link" '+btnStyle+' onclick="showLessOlderPayments(\''+tenantId+'\')">'+chev(-90)+'Show less</button>';
       }
       return html;
     }
