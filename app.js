@@ -6582,32 +6582,13 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
 
   function bankNorm(s){ return (s || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
   function bankTenantBills(t){ return unpaidBillAllocationsFor(t.id); }
-  function bankMatchTenant(desc, amount){
-    var nd = bankNorm(desc), words = ' ' + (desc || '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ') + ' ';
-    var prefer = function(list){ // a current tenant beats a moved-out one with the same name
-      if (list.length <= 1) return list;
-      var live = list.filter(function(t){ return !tenantHasMovedOut(t); });
-      return live.length ? live : list;
-    };
+  /** Only an exact payment-reference match picks the tenant automatically. Names are not unique
+   *  (two tenants can share one) and amounts only guess, so anything else is left for the person
+   *  registering the payment to choose. */
+  function bankMatchTenant(desc){
+    var nd = bankNorm(desc);
     var byRef = tenants.filter(function(t){ var r = bankNorm(tenantPaymentRef(t)); return r.length >= 4 && nd.indexOf(r) >= 0; });
     if (byRef.length === 1) return { tenantId: byRef[0].id, how: 'reference' };
-    var byName = prefer(tenants.filter(function(t){
-      var parts = (t.fullName || '').toUpperCase().split(/\s+/).filter(function(w){ return w.length >= 3; });
-      var hits = parts.filter(function(w){ return words.indexOf(' ' + w + ' ') >= 0; }).length;
-      return parts.length >= 2 ? hits >= 2 : (parts.length === 1 && hits === 1);
-    }));
-    if (byName.length === 1) return { tenantId: byName[0].id, how: 'name' };
-    var near = function(a, b){ return Math.abs(a - b) < 0.01; };
-    var byAmount = tenants.filter(function(t){
-      if (tenantHasMovedOut(t) && !bankTenantBills(t).length && !tenantRentOwed(t).length) return false;
-      var rent = tenantRentOwed(t), bl = bankTenantBills(t);
-      var rentOwed = rent.reduce(function(s, c){ return s + c.remaining; }, 0);
-      var billsOwed = bl.reduce(function(s, o){ return s + o.alloc.amount; }, 0);
-      return (t.rentAmount > 0 && near(amount, t.rentAmount)) || (rent[0] && near(amount, rent[0].remaining)) ||
-        (rentOwed > 0 && near(amount, rentOwed)) || near(amount, rentOwed + billsOwed) ||
-        bl.some(function(o){ return near(amount, o.alloc.amount); });
-    });
-    if (byAmount.length === 1) return { tenantId: byAmount[0].id, how: 'amount' };
     return { tenantId: '', how: '' };
   }
   /** Already in the app? Rent payments + bill shares marked paid for that tenant on that date add
