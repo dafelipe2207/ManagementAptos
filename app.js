@@ -4027,6 +4027,8 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     if (btn){ btn.disabled = true; btn.lastChild.textContent = 'Creating…'; }
     try {
       var nm = tenantSplitName(t);
+      var phoneClash = tenantLoginWithPhone(t.phone);
+      if (phoneClash) throw new Error(phoneClashMessage(phoneClash));
       var result = await profileService.createUser({ password: st.password, firstName: nm.first, lastName: nm.last, phone: t.phone, role: 'tenant', tenantId: t.id, isActive: st.activate });
       if (result && result.warning) throw new Error(result.warning);
       if (result && result.userId) t.authUserId = result.userId;
@@ -16111,6 +16113,11 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     var rows = scopedProfiles.map(function(p){
       var phoneLogin = isPhoneLoginProfile(p);
       var identityLine = phoneLogin ? ('Logs in with: '+esc(p.phone||'—')) : (esc(p.email)+(p.phone?' · '+esc(p.phone):''));
+      if (p.role === 'tenant'){
+        var linkedT = tenants.find(function(t){ return t.authUserId && t.authUserId === p.authUserId; });
+        var whereLbl = linkedT ? [(propertyOf(linkedT.propertyId) || {}).name, linkedT.roomId ? (roomOf(linkedT.roomId) || {}).name : ''].filter(Boolean).join(' · ') : '';
+        if (whereLbl) identityLine += ' · '+esc(whereLbl);
+      }
       var assignHtml = '';
       if (p.role === 'administrator' || p.role === 'viewer'){
         var assignedIds = propertyAssignments.filter(function(a){ return a.profileId===p.id; }).map(function(a){ return a.propertyId; });
@@ -16377,6 +16384,25 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
   }
   window.sendUserPasswordResetEmail = sendUserPasswordResetEmail;
 
+  /** "Name · Property · Room" for a tenant, so two tenants called the same are told apart
+   *  (names are NOT unique — the phone number and the tenant id are what identify a login). */
+  function tenantWhereLabel(t){
+    var pr = t ? propertyOf(t.propertyId) : null, rm = t && t.roomId ? roomOf(t.roomId) : null;
+    return [t ? t.fullName : '', pr ? pr.name : '', rm ? rm.name : ''].filter(Boolean).join(' · ');
+  }
+  /** Another tenant login that already uses these phone digits (same digits = same login email),
+   *  or null. Best effort from the profiles this session can read; the Edge Function is the real check. */
+  function tenantLoginWithPhone(phone){
+    var digits = phoneDigitsOnly(phone);
+    if (digits.length < 8) return null;
+    return allProfiles.find(function(p){ return isPhoneLoginProfile(p) && phoneDigitsOnly(p.phone) === digits; }) || null;
+  }
+  function phoneClashMessage(profile){
+    var owner = profile && profile.authUserId ? tenants.find(function(t){ return t.authUserId === profile.authUserId; }) : null;
+    var who = owner ? tenantWhereLabel(owner) : ((profile.firstName || '') + ' ' + (profile.lastName || '')).trim();
+    return 'A tenant login with that phone number already exists.' + (who ? ' It belongs to ' + who + '.' : '');
+  }
+
   function onUserRoleChange(){
     var role = document.getElementById('user-role').value;
     var isTenant = role === 'tenant';
@@ -16389,7 +16415,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       var select = document.getElementById('user-tenant-link');
       var unlinked = tenants.filter(function(t){ return !t.authUserId; });
       select.innerHTML = '<option value="">— Not linked yet —</option>' +
-        unlinked.map(function(t){ return '<option value="'+t.id+'">'+esc(t.fullName)+(tenantPaymentRef(t)?' · '+esc(tenantPaymentRef(t)):'')+'</option>'; }).join('');
+        unlinked.map(function(t){ return '<option value="'+t.id+'">'+esc(tenantWhereLabel(t))+(tenantPaymentRef(t)?' · '+esc(tenantPaymentRef(t)):'')+'</option>'; }).join('');
       updateUserTenantIdHint();
     }
   }
@@ -16405,7 +16431,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     var nameParts = (t.fullName || '').trim().split(/\s+/);
     document.getElementById('user-first-name').value = nameParts[0] || '';
     document.getElementById('user-last-name').value = nameParts.slice(1).join(' ');
-    if (t.phone) document.getElementById('user-phone').value = t.phone;
+    document.getElementById('user-phone').value = t.phone || ''; // never keep the previous tenant's phone (it would clash with their login)
     updateUserTenantIdHint();
   }
   window.onUserTenantLinkChange = onUserTenantLinkChange;
@@ -16477,6 +16503,10 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     if (saveBtn){ saveBtn.disabled = true; saveBtn.textContent = 'Creating…'; }
     errorEl.hidden = true;
     try {
+      if (isTenant){
+        var phoneClash = tenantLoginWithPhone(phone);
+        if (phoneClash) throw new Error(phoneClashMessage(phoneClash));
+      }
       var result = await profileService.createUser({ email: isTenant ? undefined : email, password:password, firstName:firstName, lastName:lastName, phone:phone, role:role, tenantId:tenantId });
       allProfiles = withStaffStubs(await profileService.getAll());
       if (tenantId){
