@@ -20,7 +20,9 @@ function fromRow(row) {
     reviewedByProfileId: row.reviewed_by_profile_id || null,
     reviewedAt: row.reviewed_at || null,
     rejectionReason: row.rejection_reason || null,
-    reportedAt: row.reported_at
+    reportedAt: row.reported_at,
+    proofCheckStatus: row.proof_check_status || null,
+    proofCheckNote: row.proof_check_note || null
   };
 }
 

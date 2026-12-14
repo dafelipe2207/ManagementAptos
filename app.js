@@ -1737,13 +1737,13 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       // What that rent report covers: everything owed up to the period it was reported for.
       var owed = round2(rentCharges.filter(function(c){ return c.tenantId === r.tenantId && c.remaining > 0.004 && (r.periodLabel ? c.periodStart <= r.periodLabel : c.overdueFrom <= TODAY); })
         .reduce(function(s2, c){ return s2 + c.remaining; }, 0));
-      g.rent.push({ id:r.id, amount:r.amount, owed:owed, label:'Rent' + (r.periodLabel ? ' from ' + shortDate(r.periodLabel) : '') });
+      g.rent.push({ id:r.id, amount:r.amount, owed:owed, check:r, label:'Rent' + (r.periodLabel ? ' from ' + shortDate(r.periodLabel) : '') });
     });
     paymentReports.filter(function(r){ return r.status === 'pending'; }).forEach(function(r){
       var b = billOf(r.billId); if (!b) return;
       var a = (b.allocations || []).find(function(x){ return x.id === r.allocationId; }) || (b.allocations || []).find(function(x){ return x.tenantId === r.tenantId; });
       var g = groupFor(r.tenantId, r.paymentDate, r.reportedAt, r.proofPath);
-      g.bills.push({ billId:b.id, type:b.billType, name: billTypeLabel(b.billType) + (b.provider ? ' · ' + b.provider : ''), amount: a ? a.amount : 0 });
+      g.bills.push({ billId:b.id, check:r, type:b.billType, name: billTypeLabel(b.billType) + (b.provider ? ' · ' + b.provider : ''), amount: a ? a.amount : 0 });
       // Bills ticked together in one report share the amount typed once — count it once.
       if (r.amount != null){ var sk = (r.proofPath || '') + '|' + (r.reportedAt || '').slice(0, 16); g.billSubmissions[sk] = r.amount; }
     });
@@ -1784,6 +1784,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
           '<div class="facts">'+(it.date ? '<span><i>📅</i>Paid '+esc(shortDate(it.date))+'</span>' : '')+
           (p ? '<span><i>📍</i>'+esc(p.name)+'</span>' : '')+'</div>'+
           check+
+          it.rent.concat(it.bills).map(function(x){ return proofCheckLineHtml(x.check); }).filter(function(h, ix, arr){ return arr.indexOf(h) === ix; }).join('')+
           (when ? '<div class="meta">Reported '+esc(when)+'</div>' : '')+'</div>'+
         '<div class="amount" style="text-align:right;"><div class="rp-amt">'+money(it.transferred != null ? it.transferred : it.covered)+'</div>'+(it.proof ? badge('paid', 'Receipt ✓') : badge('due', 'No receipt'))+'</div>'+
         '<div class="act-row">'+
@@ -5783,6 +5784,26 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
   }
   window.copyPaymentRef = copyPaymentRef;
 
+  /** Red line with the automatic proof-of-payment check result (verify-payment-proof), when it isn't OK. */
+  function proofCheckLineHtml(r){
+    if (!r || !r.proofCheckStatus || r.proofCheckStatus==='ok' || !r.proofCheckNote) return '';
+    return '<div style="font-size:12px;color:var(--status-overdue);margin-top:2px;">⚠️ '+esc(r.proofCheckNote)+'</div>';
+  }
+  /** Fire-and-forget: asks the server to check the attached proof against the reported payment. */
+  function verifyPaymentProof(kind, reportIds){
+    if (!reportIds || !reportIds.length) return;
+    showToast('Revisando el comprobante…', 'info');
+    realtimeClient.functions.invoke('verify-payment-proof', { body: { kind: kind, reportIds: reportIds } })
+      .then(function(res){
+        if (res && res.error) console.warn('verify-payment-proof:', res.error);
+        else if (res && res.data && res.data.status){
+          var list = kind==='rent' ? rentPaymentReports : paymentReports;
+          list.forEach(function(x){ if (reportIds.indexOf(x.id)>=0){ x.proofCheckStatus = res.data.status; x.proofCheckNote = res.data.note || null; } });
+        }
+      })
+      .catch(function(err){ console.warn('verify-payment-proof failed', err); });
+  }
+
   var RENT_REPORT_BADGE = { pending:['upcoming','Pending review'], confirmed:['paid','Confirmed'], rejected:['overdue','Rejected'] };
   /** The tenant's own recent rent payment reports (pending first), so they can see that the
    *  admin still has to confirm, or why one was rejected. Shown above Rent history. */
@@ -5800,6 +5821,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       return '<div class="field-row" style="align-items:flex-start;"><span class="k">'+money(r.amount)+' · paid '+shortDate(r.paymentDate)+
         (r.paymentMethod ? ' · '+esc(PAYMENT_METHOD_LABEL[r.paymentMethod]||r.paymentMethod) : '')+
         (r.status==='rejected' && r.rejectionReason ? '<br><span style="font-size:12px;color:var(--status-overdue);">Reason: '+esc(r.rejectionReason)+'</span>' : '')+
+        (r.status==='pending' ? proofCheckLineHtml(r) : '')+
         '</span><span class="v" style="display:flex;gap:6px;align-items:center;">'+
         (r.proofPath ? '<button class="text-link" onclick="viewReceipt(\'receipts\',\''+r.proofPath+'\')">Receipt</button>' : '')+
         badge(b[0], b[1])+'</span></div>';
@@ -5862,6 +5884,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
         proofPath: rentReportProofPath, periodLabel: charge.periodStart, tenantReference: tenantPaymentRef(t)
       });
       rentPaymentReports.unshift(created);
+      verifyPaymentProof('rent', [created.id]);
       closeRentReportModal();
       showToast('Sent — your administrator will confirm the payment.', 'success');
       render();
@@ -5901,7 +5924,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
           '<div class="review-main"><div class="review-title">'+esc(t?t.fullName:'Tenant')+tenantRefChipHtml(t)+' · <b>'+money(r.amount)+'</b></div>'+
           '<div class="review-sub">Paid '+shortDate(r.paymentDate)+(r.paymentMethod?' · '+esc(PAYMENT_METHOD_LABEL[r.paymentMethod]||r.paymentMethod):'')+
             (r.reference?' · Ref: '+esc(r.reference)+(t && tenantPaymentRef(t) && r.reference.toUpperCase().indexOf(tenantPaymentRef(t))<0 ? ' <span style="color:var(--status-due);">(doesn\'t match '+esc(tenantPaymentRef(t))+')</span>' : ''):'')+(r.periodLabel?' · for period from '+shortDate(r.periodLabel):'')+(p?' · '+esc(p.name):'')+'</div>'+
-            byLineHtml([['Receipt attached', r.proofPath ? actorOf('rent_payment_reports', r.id, 'receipt') : null]])+'</div>'+
+            byLineHtml([['Receipt attached', r.proofPath ? actorOf('rent_payment_reports', r.id, 'receipt') : null]])+proofCheckLineHtml(r)+'</div>'+
           '<div class="review-actions">'+
             (r.proofPath
               ? '<button class="mini-btn icon-label-btn" onclick="viewReceipt(\'receipts\',\''+r.proofPath+'\')">'+reviewIcon('view')+'View receipt</button>'+
@@ -17413,7 +17436,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     var btn = document.querySelector('#payment-report-modal .modal-actions .mini-btn.primary');
     var label = btn ? btn.innerHTML : '';
     if (btn){ btn.disabled = true; btn.textContent = 'Sending…'; }
-    var done = 0, already = 0, failed = [];
+    var done = 0, already = 0, failed = [], createdIds = [];
     for (var i = 0; i < chosen.length; i++){
       var p = chosen[i];
       try {
@@ -17425,6 +17448,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
           amount: isFinite(reportedAmount) ? reportedAmount : null // the whole transfer, the same on every ticked bill
         });
         paymentReports.unshift(created);
+        createdIds.push(created.id);
         done++;
       } catch(err){
         // The DB's one-pending-report-per-allocation unique index prevents a duplicate report.
@@ -17439,6 +17463,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       render();
       return;
     }
+    if (createdIds.length) verifyPaymentProof('bill', createdIds);
     closePaymentReportModal();
     showToast(done ? 'Payment reported for ' + done + ' bill' + (done === 1 ? '' : 's') + ' — pending verification.' + (already ? ' ' + already + ' already had a pending report.' : '')
       : 'You already have a pending report for ' + (already === 1 ? 'this bill' : 'these bills') + ' — wait for it to be reviewed.', done ? 'success' : 'info');
