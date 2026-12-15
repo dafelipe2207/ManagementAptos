@@ -108,13 +108,16 @@ Deno.serve(async (req: Request) => {
   if (!password || password.length < 8) return json({ error: "Password must be at least 8 characters." }, 400);
   if (!firstName) return json({ error: "First name is required." }, 400);
   if (!ALLOWED_ROLES.includes(role)) return json({ error: "Invalid role." }, 400);
-  // An Administrator creates tenant logins only, for tenants of the properties assigned to them.
+  // An Administrator creates tenant logins. They can be linked to a tenant later; when a tenant
+  // is picked now, it must be in one of the properties assigned to them.
   if (callerIsAdmin) {
-    if (role !== "tenant" || !tenantId) return json({ error: "An Administrator can only create tenant logins (linked to a tenant)." }, 403);
-    const { data: tr } = await admin.from("tenants").select("property_id").eq("id", tenantId).maybeSingle();
-    const { data: pa } = tr ? await admin.from("property_administrators").select("id")
-      .eq("profile_id", callerProfile.id).eq("property_id", tr.property_id).limit(1) : { data: null };
-    if (!pa || !pa.length) return json({ error: "That tenant isn't in one of your properties." }, 403);
+    if (role !== "tenant") return json({ error: "An Administrator can only create tenant logins." }, 403);
+    if (tenantId) {
+      const { data: tr } = await admin.from("tenants").select("property_id").eq("id", tenantId).maybeSingle();
+      const { data: pa } = tr ? await admin.from("property_administrators").select("id")
+        .eq("profile_id", callerProfile.id).eq("property_id", tr.property_id).limit(1) : { data: null };
+      if (!pa || !pa.length) return json({ error: "That tenant isn't in one of your properties." }, 403);
+    }
   }
 
   // Tenants start deactivated unless the caller explicitly says otherwise; other roles default
