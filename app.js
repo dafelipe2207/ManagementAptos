@@ -19,6 +19,7 @@ import * as billAllocationService from './services/billAllocationService.js?v=4'
 import * as tenantDocumentService from './services/tenantDocumentService.js';
 import * as storageService from './services/storageService.js?v=4';
 import * as aiService from './services/aiService.js?v=5';
+import * as aiAssistantService from './services/aiAssistantService.js?v=1';
 import * as billExtractionService from './services/billExtractionService.js?v=1';
 import * as profileService from './services/profileService.js?v=8';
 import * as maintenanceService from './services/maintenanceService.js';
@@ -1384,6 +1385,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     broom:'<path d="M19 3l-6.5 6.5"/><path d="M11 8l5 5"/><path d="M10.5 9.5c-2 .5-4.5 2.5-5.5 5L3 21l6.5-2c2.5-1 4.5-3.5 5-5.5"/><path d="M6.5 16.5l2 2M8 14l2.5 2.5"/>',
     inspect:'<rect x="5" y="4" width="14" height="18" rx="2"/><path d="M9 2.5h6v3H9z"/><path d="M8.5 13l2.3 2.3 4.7-4.8"/>',
     trash:'<path d="M4 7h16"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l1 13h9l1-13"/><path d="M10 11v6M14 11v6"/>',
+    sparkle:'<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>',
     overview:'<rect x="3" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.8"/>'
   };
   function svg(name, extra){
@@ -1411,6 +1413,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     { hash:'#/reports', label:'Reports', icon:'chart', primary:false },
     { hash:'#/profits', label:'Profits', icon:'coins', primary:false },
     { hash:'#/calendar', label:'Calendar', icon:'calendar', primary:false },
+    { hash:'#/assistant', label:'AI Assistant', icon:'sparkle', primary:false, adminOnly:true },
     { header:true, label:'Admin' },
     { hash:'#/users', label:'Users', icon:'userkey', primary:false, superAdminOnly:true },
     { hash:'#/view-as', label:'Tenant view', icon:'eye', primary:false, superAdminOnly:true },
@@ -1432,7 +1435,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
   var MORE = { hash:'#/more', label:'More', icon:'more' };
 
   function buildNavDom(navList){
-    NAV = navList.filter(function(i){ return !i.superAdminOnly || isAdminLike(); });
+    NAV = navList.filter(function(i){ return (!i.superAdminOnly && !i.adminOnly) || isAdminLike(); });
     var sidebarNavEl = document.getElementById('sidebar-nav');
     sidebarNavEl.innerHTML = NAV.map(function(item){
       if (item.header) return '<div class="nav-section-header">'+esc(item.label)+'</div>';
@@ -12774,6 +12777,116 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       render();
     } catch(err){ showToast('No se pudo restaurar. ' + friendlyErrorMessage(err), 'error'); }
   };
+  /* ============ AI Assistant (admins only) ============
+   * Chat with Gemini through the `ai-assistant` Edge Function. Data questions are answered by the
+   * function's fixed read-only tools, scoped to the admin's properties; nothing here can change data. */
+  var aiConvs = [], aiActiveId = null, aiMessages = [], aiLoaded = false, aiSending = false, aiError = '', aiDraft = '';
+  function aiPerthToday(){ return new Date(Date.now() + 8*3600e3).toISOString().slice(0,10); }
+  function aiSuggestions(){
+    var today = aiPerthToday(), range = ' (del ' + today.slice(0,8) + '01 al ' + today + ')';
+    return [
+      { label:'¿Cuánto recibimos en alquileres este mes?', text:'¿Cuánto recibimos en alquileres este mes?' + range },
+      { label:'¿Qué inquilinos tienen pagos pendientes?', text:'¿Qué inquilinos tienen pagos pendientes?' },
+      { label:'¿Cuáles son las habitaciones disponibles?', text:'¿Cuáles son las habitaciones disponibles?' },
+      { label:'¿Cuánto hemos gastado en electricidad este mes?', text:'¿Cuánto hemos gastado en electricidad este mes?' + range }
+    ];
+  }
+  function aiThreadHtml(){
+    var suggestions = aiSuggestions();
+    if (!aiMessages.length && !aiSending){
+      return '<div class="ai-empty"><div class="ai-empty-title">¿En qué te ayudo?</div>'
+        + '<div class="ai-empty-sub">Pregunta lo que quieras. Para datos de la empresa consulto solo tus propiedades y no puedo modificar nada.</div>'
+        + '<div class="ai-suggest">' + suggestions.map(function(sg, i){
+            return '<button type="button" class="ai-suggest-btn" onclick="aiUseSuggestion('+i+')">'+esc(sg.label)+'</button>';
+          }).join('') + '</div></div>';
+    }
+    var html = aiMessages.map(function(m, i){
+      var isUser = m.role === 'user';
+      return '<div class="ai-msg '+(isUser ? 'ai-user' : 'ai-bot')+'"><div class="ai-bubble">'+esc(m.content).replace(/\n/g,'<br>')+'</div>'
+        + (isUser ? '' : '<button type="button" class="ai-copy" onclick="aiCopyMessage('+i+')" aria-label="Copiar respuesta" title="Copiar">Copiar</button>')
+        + '</div>';
+    }).join('');
+    if (aiSending) html += '<div class="ai-msg ai-bot"><div class="ai-bubble ai-typing" aria-label="Escribiendo"><span></span><span></span><span></span></div></div>';
+    if (aiError) html += '<div class="ai-error">'+esc(aiError)+'</div>';
+    return html;
+  }
+  function aiRootHtml(){
+    var list = aiConvs.map(function(c){
+      return '<button type="button" class="ai-conv'+(c.id === aiActiveId ? ' active' : '')+'" onclick="aiOpenConversation(\''+c.id+'\')">'+esc(c.title)+'</button>';
+    }).join('') || '<div class="ai-conv-empty">Sin conversaciones</div>';
+    return '<div class="ai-layout">'
+      + '<aside class="ai-side"><button type="button" class="mini-btn primary ai-new" onclick="aiNewConversation()">Nueva conversación</button><div class="ai-conv-list">'+list+'</div></aside>'
+      + '<section class="ai-chat"><div class="ai-thread" id="ai-thread">'+aiThreadHtml()+'</div>'
+      + '<form class="ai-form" onsubmit="return aiSubmit(event)">'
+      + '<textarea id="ai-input" class="ai-input" rows="2" maxlength="4000" placeholder="Escribe tu pregunta…" oninput="aiDraftSet(this.value)" onkeydown="aiInputKey(event)"'+(aiSending ? ' disabled' : '')+'>'+esc(aiDraft)+'</textarea>'
+      + '<button type="submit" class="mini-btn primary ai-send"'+(aiSending ? ' disabled' : '')+'>Enviar</button></form></section></div>';
+  }
+  function aiRefresh(scrollEnd){
+    var root = document.getElementById('ai-root');
+    if (!root || location.hash !== '#/assistant') return;
+    root.innerHTML = aiRootHtml();
+    var th = document.getElementById('ai-thread');
+    if (th && scrollEnd) th.scrollTop = th.scrollHeight;
+  }
+  function renderAiAssistant(){
+    if (!aiLoaded){
+      aiLoaded = true;
+      aiAssistantService.listConversations(currentProfile && currentProfile.id).then(function(list){
+        aiConvs = list; aiRefresh(false);
+      }).catch(function(e){ aiLoaded = false; aiError = friendlyErrorMessage(e); aiRefresh(false); });
+    }
+    return '<div class="detail-head"><h1>AI Assistant</h1></div><div id="ai-root">'+aiRootHtml()+'</div>';
+  }
+  function aiNewConversation(){ aiActiveId = null; aiMessages = []; aiError = ''; aiRefresh(false); }
+  function aiOpenConversation(id){
+    aiActiveId = id; aiMessages = []; aiError = ''; aiRefresh(false);
+    aiAssistantService.getMessages(id).then(function(msgs){
+      if (aiActiveId !== id) return;
+      aiMessages = msgs; aiRefresh(true);
+    }).catch(function(e){ aiError = friendlyErrorMessage(e); aiRefresh(false); });
+  }
+  function aiInputKey(e){
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing){ e.preventDefault(); aiSubmit(e); }
+  }
+  function aiUseSuggestion(i){ aiSend(aiSuggestions()[i].text); }
+  function aiSubmit(e){
+    if (e && e.preventDefault) e.preventDefault();
+    var ta = document.getElementById('ai-input');
+    aiSend(ta ? ta.value : aiDraft);
+    return false;
+  }
+  function aiSend(text){
+    text = (text || '').trim();
+    if (!text || aiSending) return;
+    aiSending = true; aiError = ''; aiDraft = '';
+    aiMessages.push({ role:'user', content:text });
+    aiRefresh(true);
+    var sentFor = aiActiveId;
+    aiAssistantService.sendMessage(aiActiveId, text).then(function(res){
+      aiSending = false;
+      if (aiActiveId === sentFor){
+        aiActiveId = res.conversationId;
+        aiMessages.push({ role:'assistant', content:res.reply, toolsUsed:res.toolsUsed || [] });
+      }
+      return aiAssistantService.listConversations(currentProfile && currentProfile.id).then(function(list){ aiConvs = list; }).catch(function(){});
+    }).catch(function(e){
+      aiSending = false;
+      aiError = friendlyErrorMessage(e);
+    }).then(function(){ aiRefresh(true); });
+  }
+  function aiCopyMessage(i){
+    var m = aiMessages[i];
+    if (!m) return;
+    copyTextReliably(m.content).then(function(ok){ showToast(ok ? 'Respuesta copiada' : 'No se pudo copiar'); });
+  }
+  window.aiNewConversation = aiNewConversation;
+  window.aiOpenConversation = aiOpenConversation;
+  window.aiInputKey = aiInputKey;
+  window.aiUseSuggestion = aiUseSuggestion;
+  window.aiSubmit = aiSubmit;
+  window.aiCopyMessage = aiCopyMessage;
+  window.aiDraftSet = function(v){ aiDraft = v; };
+
   function renderAgencyEmails(){
     var archivedList = myArchivedAgencyEmails();
     var inArchive = emailsTab === 'archived';
@@ -19490,6 +19603,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     '#/notifications': function(){ return isTenantRole() ? renderNotifications() : renderNotificationsStaff(); },
     '#/view-as': renderViewAsPicker,
     '#/emails': renderAgencyEmails,
+    '#/assistant': renderAiAssistant,
     '#/users': renderUsers,
     '#/audit-log': renderAuditLog,
     '#/settings': renderSettings,
@@ -19520,6 +19634,11 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     // Staff-only detail pages (full edit/delete UI) — a tenant typing one of these hashes by
     // hand gets sent to their own dashboard instead of the admin view of that record.
     if ((propertyMatch || tenantMatch || billMatch) && isTenantRole()){
+      location.hash = '#/';
+      return;
+    }
+    // AI Assistant: Super Admin / Administrator only (a Viewer or tenant typing the hash is sent home).
+    if (hash === '#/assistant' && !isAdminLike()){
       location.hash = '#/';
       return;
     }
