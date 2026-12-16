@@ -16,7 +16,7 @@ const GEMINI_API_KEY = Deno.env.get("GEMINI_API_KEY") || "";
 
 const GEMINI_MODEL = "gemini-3.6-flash";
 const AI_MAX_OUTPUT_TOKENS = 1024;
-const AI_CONVERSATION_TOKEN_BUDGET = 100000; // TODO confirm budget (placeholder: total tokens per conversation)
+const AI_CONVERSATION_TOKEN_BUDGET = 100000; // total tokens per conversation (confirmed)
 const MAX_TOOL_ROUNDS = 4;
 const MAX_HISTORY_MESSAGES = 20;
 const MAX_ROWS = 200;
