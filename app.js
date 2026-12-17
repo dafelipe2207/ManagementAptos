@@ -286,6 +286,9 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     function generateChargesForTenant(tenant, schedule, asOfIso, allPayments){
       if (!schedule || tenant.rentAmount <= 0) return [];
       var periods = generateAllPeriods(schedule, tenant, asOfIso);
+      // A period that starts on or after the move-out date has no days to charge (the tenant leaves that day).
+      var moveOutCutoff = tenant.actualMoveOutDate || tenant.expectedMoveOutDate || null;
+      if (moveOutCutoff) periods = periods.filter(function(p){ return p.periodStart < moveOutCutoff; });
       var pays = allPayments
         .filter(function(p){ return p.tenantId === tenant.id; })
         .slice()
@@ -296,13 +299,14 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       return periods.map(function(period){
         var amountDue = schedule.amount;
         var periodEnd = period.periodEnd;
-        // Last period of the tenancy: only charge the days up to (and including) the move-out
-        // date, not the whole week/fortnight/month.
+        // Last period of the tenancy: charge only the days up to the day BEFORE the move-out
+        // date (the tenant leaves on the move-out date, so that day is not charged), not the
+        // whole week/fortnight/month. A period that starts on the move-out date has nothing to charge.
         if (cutoff && period.periodStart <= cutoff && cutoff < period.periodEnd){
           var fullDays = daysBetween(period.periodStart, period.periodEnd) + 1;
-          var stayDays = daysBetween(period.periodStart, cutoff) + 1;
+          var stayDays = daysBetween(period.periodStart, cutoff);
           amountDue = round2(schedule.amount * stayDays / fullDays);
-          periodEnd = cutoff;
+          periodEnd = stepDate(cutoff, -1);
         }
         var need = amountDue, amountPaid = 0, lastPaidDate = null;
         while (need > 0.004 && payIdx < pays.length){
@@ -4222,12 +4226,12 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     }
     return { amount: total, days: n, dailyRate: n ? total / n : 0, from: first, to: last, uncovered: uncovered };
   }
-  /** Like tenantOccupiesDay, but the move-out day itself counts (used for what a leaving tenant
-   *  is charged in their move-out settlement). */
+  /** Days a leaving tenant is charged in their move-out settlement: up to the day BEFORE the
+   *  move-out date (the move-out day itself is not charged). */
   function moveOutDayInclusive(t, dayIso){
     if (dayIso < t.moveInDate) return false;
     var moveOut = t.actualMoveOutDate || t.expectedMoveOutDate;
-    return !moveOut || dayIso <= moveOut;
+    return !moveOut || dayIso < moveOut;
   }
   /** Bill shares already charged to a leaving tenant for days AFTER they move out — e.g. a monthly
    *  gas bill (20 Oct – 19 Nov) split while they were still expected to stay, for someone leaving on
