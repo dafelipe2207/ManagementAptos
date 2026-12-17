@@ -4640,9 +4640,15 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     if (isTenantRole()) return;
     var p = propertyOf(propertyId);
     if (!p) return;
-    var list = tenantsOfProperty(propertyId).filter(function(t){ return t.actualMoveOutDate || t.expectedMoveOutDate; });
+    // Only tenants with no settlement yet, and a move-out date in the last 90 days or in the future.
+    // Older or already-started settlements are left alone.
+    var recent = stepDateIso(TODAY, -90);
+    var list = tenantsOfProperty(propertyId).filter(function(t){
+      var moveOut = t.actualMoveOutDate || t.expectedMoveOutDate;
+      return moveOut && moveOut >= recent && !moveOutSettlementOf(t.id);
+    });
     if (!list.length){
-      showToast('Ningún inquilino de ' + p.name + ' tiene fecha de salida.', 'info');
+      showToast('No hay inquilinos sin liquidar con salida reciente en ' + p.name + '.', 'info');
       return;
     }
     var role = currentProfile ? currentProfile.role : 'administrator';
