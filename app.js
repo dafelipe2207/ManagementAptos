@@ -2793,6 +2793,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
           '<div class="pp-hero-actions">'+
             (p.whatsappGroupLink ? waButton('openWhatsApp(\''+esc(p.whatsappGroupLink)+'\')', 'Open the WhatsApp group') : '')+
             '<button class="mini-btn" onclick="openPropertyModal(\''+p.id+'\')">Edit</button>'+
+            (isTenantRole() ? '' : '<button class="mini-btn" onclick="liquidateProperty(\''+p.id+'\')">Liquidar apartamento</button>')+
             '<button class="mini-btn primary" onclick="openReiModal(null, \''+p.id+'\')">🏢 Inspection</button>'+
           '</div></div>'+
         facts+
@@ -4631,6 +4632,44 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     }
   }
   window.startMoveOutProcess = startMoveOutProcess;
+
+  /** Staff: "Liquidar apartamento" — for every tenant of this property that has a move-out date,
+   *  start the move-out (if not started) and generate its settlement proposal. Nothing is approved
+   *  here: each proposal stays pending approval, and the bond is only touched when it's approved. */
+  async function liquidateProperty(propertyId){
+    if (isTenantRole()) return;
+    var p = propertyOf(propertyId);
+    if (!p) return;
+    var list = tenantsOfProperty(propertyId).filter(function(t){ return t.actualMoveOutDate || t.expectedMoveOutDate; });
+    if (!list.length){
+      showToast('Ningún inquilino de ' + p.name + ' tiene fecha de salida.', 'info');
+      return;
+    }
+    var role = currentProfile ? currentProfile.role : 'administrator';
+    var done = 0, failed = [];
+    for (var i = 0; i < list.length; i++){
+      var t = list[i];
+      try {
+        var s = moveOutSettlementOf(t.id);
+        if (s && s.status === 'completed') continue;
+        if (!s){
+          s = await moveOutSettlementService.start(t.id, role);
+          moveOutSettlements.push(s);
+        }
+        await calculateMoveOutSettlement(s.id);
+        done++;
+      } catch(err){
+        failed.push(t.fullName);
+      }
+    }
+    render();
+    if (failed.length){
+      showToast('Liquidaciones generadas: ' + done + '. Falló: ' + failed.join(', ') + '.', 'error');
+    } else {
+      showToast('Liquidaciones generadas para ' + done + ' inquilino(s) de ' + p.name + ' — pendientes de aprobación.', 'success');
+    }
+  }
+  window.liquidateProperty = liquidateProperty;
 
   /** Staff: change the move-out date a tenant (or an admin) set. A proposal already calculated
    *  for the old date goes back to "in progress" so it's recalculated for the new one. The tenant
