@@ -488,7 +488,7 @@ async function callGemini(contents: Row[], today: string): Promise<Row> {
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      signal: AbortSignal.timeout(25000),
+      signal: AbortSignal.timeout(60000),
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: SYSTEM_PROMPT.replace("{{TODAY}}", today) }] },
         contents,
@@ -607,7 +607,8 @@ Deno.serve(async (req: Request) => {
       }
       contents.push({ role: "user", parts: responseParts });
     }
-  } catch (_e) {
+  } catch (e) {
+    console.error("ai-assistant: request failed:", e instanceof Error ? e.message : e);
     return json({ error: "El asistente no está disponible, inténtalo de nuevo" }, 502);
   }
   if (!reply) reply = "No pude generar una respuesta. Intenta reformular la pregunta.";
