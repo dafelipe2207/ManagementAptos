@@ -1649,9 +1649,9 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     var collectCount = needs.filter(function(i){ return i.type === 'collect'; }).length;
     var sentCount = needs.filter(function(i){ return i.type === 'collect' && i.sentToday; }).length;
     var needsHtml = '<div class="card needs-card"><h2>Needs attention'+(needs.length?' <span class="count-pill">'+needs.length+'</span>':'')+'</h2>' +
-      (collectCount ? '<p class="modal-hint" style="margin:-4px 0 8px;">💬 '+collectCount+' to collect today'+(sentCount ? ' · ✓ '+sentCount+' messaged' : '')+'</p>' : '') +
+      (collectCount ? '<p class="modal-hint dash-hint">💬 '+collectCount+' to collect today'+(sentCount ? ' · ✓ '+sentCount+' messaged' : '')+'</p>' : '') +
       (needs.length===0
-        ? '<p style="font-size:13.5px;color:var(--text-dim);margin:0;">Nothing needs attention right now.</p>'
+        ? '<p class="dash-empty">Nothing needs attention right now.</p>'
         : needsShown.map(function(item){
             if (item.type === 'lease'){
               var leaseBadge = item.daysUntil === 0 ? badge('due', 'Due today') : badge('due', 'Due in '+item.daysUntil+' day'+(item.daysUntil===1?'':'s'));
@@ -1659,7 +1659,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
                 '<div class="meta">Rent payment to the real estate</div></div>'+
                 '<div class="na-side">'+
                 '<div class="amount na-amount">'+(item.amount!=null?money(item.amount):'—')+'<br/>'+leaseBadge+'</div>'+
-                '<div class="na-actions"><span class="wa-btn-spacer"></span><button class="text-link" style="margin:0;" onclick="location.hash=\'#/properties/'+item.propertyId+'\'">View</button></div>'+
+                '<div class="na-actions"><span class="wa-btn-spacer"></span><button class="text-link dash-flush" onclick="location.hash=\'#/properties/'+item.propertyId+'\'">View</button></div>'+
                 '</div></div>';
             }
             // One row per tenant: what they owe, one tap to WhatsApp it, and "Mark as paid" when
@@ -1674,8 +1674,8 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
             var status = item.daysOverdue > 0 ? badge('overdue', item.daysOverdue + ' day' + (item.daysOverdue === 1 ? '' : 's') + ' overdue') : badge('due', 'Due today');
             var single = item.rent.length + item.bills.length === 1;
             var markPaid = !single ? '' : item.rent.length
-              ? '<button class="text-link" style="margin:0;text-align:center;" onclick="openChargePaidModal(\''+item.rent[0].id+'\')">Mark paid</button>'
-              : '<button class="text-link" style="margin:0;text-align:center;" onclick="openAllocPaidModal(\''+item.bills[0].bill.id+'\',\''+item.tenantId+'\')">Mark paid</button>';
+              ? '<button class="text-link dash-flush-center" onclick="openChargePaidModal(\''+item.rent[0].id+'\')">Mark paid</button>'
+              : '<button class="text-link dash-flush-center" onclick="openAllocPaidModal(\''+item.bills[0].bill.id+'\',\''+item.tenantId+'\')">Mark paid</button>';
             return '<div class="row collect-row'+(item.sentToday ? ' is-sent' : '')+'"><div class="who"><div class="name">'+esc(item.tenantName)+'</div>'+
               '<div class="meta">'+esc(item.propertyName)+' • '+esc(item.roomName)+'</div>'+
               '<div class="collect-parts owe-chips">'+chips.join('')+'</div>'+
@@ -1683,14 +1683,14 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
                 var x = waLastToTenant(item.tenantId);
                 if (x){ var w = waWhoWhen(x); return '<div class="meta na-sent'+(item.sentToday ? ' today' : '')+'">💬 '+(item.sentToday ? 'Sent ' : 'Last messaged ')+esc(w.when)+' by '+esc(w.who)+'</div>'; }
                 var last = !item.sentToday && collectLastSent(item.tenantId);
-                return last ? '<div class="meta" style="color:var(--text-faint);">Last messaged '+shortDate(last)+'</div>' : '';
+                return last ? '<div class="meta dash-faint">Last messaged '+shortDate(last)+'</div>' : '';
               })()+
               '</div>'+
               '<div class="na-side">'+
               '<div class="amount na-amount">'+money(item.total)+'<br/>'+(item.sentToday ? badge('paid', '✓ Sent today') : status)+'</div>'+
               '<div class="na-actions">'+
               '<button class="view-btn wa-btn" onclick="sendTenantOwedStatement(\''+item.tenantId+'\')">'+(item.sentToday ? 'Resend' : 'WhatsApp')+'</button>'+
-              (markPaid || '<button class="text-link" style="margin:0;" onclick="viewTenantPayments(\''+item.tenantId+'\')">View</button>')+
+              (markPaid || '<button class="text-link dash-flush" onclick="viewTenantPayments(\''+item.tenantId+'\')">View</button>')+
               '</div></div></div>';
           }).join('') +
           (needs.length > NEEDS_LIMIT ? '<button type="button" class="show-more-btn" onclick="__dashNeedsAll()">'+(dashNeedsShowAll ? 'Show less' : 'Show all '+needs.length)+'</button>' : '')
@@ -1723,9 +1723,9 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
         '<span class="dash-mail-chev">'+svg('chevron')+'</span></button>';
     }).join('');
     return '<div class="card needs-card dash-mail-card"><h2>✉️ E-mails nuevos <span class="count-pill">'+fresh.length+'</span></h2>'+
-      '<p class="modal-hint" style="margin:-4px 0 8px;">Llegaron de las agencias y todavía no los has abierto.</p>'+rows+
-      (fresh.length > 4 ? '<button type="button" class="mini-btn" style="margin-top:8px;" onclick="location.hash=\'#/emails\'">Ver los '+fresh.length+' en E-mail</button>'
-        : '<button type="button" class="text-link" style="margin-top:6px;" onclick="location.hash=\'#/emails\'">Ir a E-mail</button>')+'</div>';
+      '<p class="modal-hint dash-hint">Llegaron de las agencias y todavía no los has abierto.</p>'+rows+
+      (fresh.length > 4 ? '<button type="button" class="mini-btn dash-mt-1" onclick="location.hash=\'#/emails\'">Ver los '+fresh.length+' en E-mail</button>'
+        : '<button type="button" class="text-link dash-mt-6" onclick="location.hash=\'#/emails\'">Ir a E-mail</button>')+'</div>';
   }
   function dashboardReportedPaymentsHtml(){
     // One row per TRANSFER: everything a tenant reported with the same payment date (rent and
@@ -1793,7 +1793,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
           check+
           it.rent.concat(it.bills).map(function(x){ return proofCheckLineHtml(x.check); }).filter(function(h, ix, arr){ return arr.indexOf(h) === ix; }).join('')+
           (when ? '<div class="meta">Reported '+esc(when)+'</div>' : '')+'</div>'+
-        '<div class="amount" style="text-align:right;"><div class="rp-amt">'+money(it.transferred != null ? it.transferred : it.covered)+'</div>'+(it.proof ? badge('paid', 'Receipt ✓') : badge('due', 'No receipt'))+'</div>'+
+        '<div class="amount dash-right"><div class="rp-amt">'+money(it.transferred != null ? it.transferred : it.covered)+'</div>'+(it.proof ? badge('paid', 'Receipt ✓') : badge('due', 'No receipt'))+'</div>'+
         '<div class="act-row">'+
           (it.proof ? '<button type="button" class="mini-btn" onclick="viewReceipt(\'receipts\',\''+it.proof+'\')">Receipt</button>' : '')+
           '<button type="button" class="mini-btn" onclick="'+review+'">Review</button>'+
@@ -1803,7 +1803,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
     dashReportedItems = items;
     var total = round2(items.reduce(function(s2, it){ return s2 + (it.transferred != null ? it.transferred : it.covered); }, 0));
     return '<div class="card needs-card rp-card"><h2>💸 Payments reported <span class="count-pill">'+items.length+'</span></h2>'+
-      '<p class="modal-hint" style="margin:-4px 0 8px;">'+money(total)+' waiting for you to confirm</p>'+rows+'</div>';
+      '<p class="modal-hint dash-hint">'+money(total)+' waiting for you to confirm</p>'+rows+'</div>';
   }
   var dashReportedItems = [];
   /** Confirm everything in one reported transfer (Dashboard "Payments reported"): the rent
@@ -1881,13 +1881,13 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       var chips = steps.map(function(s){
         return '<span class="onb-chip'+(s.done?' done':'')+'"><i>'+(s.done?'✓':s.icon)+'</i>'+esc(s.label)+'</span>';
       }).join('');
-      return '<div class="row" style="cursor:pointer;" onclick="location.hash=\'#/tenants/'+t.id+'\'">'+
+      return '<div class="row dash-clickable" onclick="location.hash=\'#/tenants/'+t.id+'\'">'+
         '<div class="who"><div class="name">'+esc(t.fullName)+'</div>'+
         '<div class="meta">'+esc(p ? p.name : '')+(r ? ' • '+esc(r.name) : '')+(t.moveInDate ? ' · Moved in '+shortDate(t.moveInDate) : '')+'</div>'+
         '<div class="onb-chips">'+chips+'</div></div></div>';
     }).join('');
     return '<div class="card needs-card"><h2>📋 New tenants — getting set up <span class="count-pill">'+pending.length+'</span></h2>'+
-      '<p class="modal-hint" style="margin:-4px 0 8px;">Moved in within the last week and still missing rent, bond or move-in photos.</p>'+rows+'</div>';
+      '<p class="modal-hint dash-hint">Moved in within the last week and still missing rent, bond or move-in photos.</p>'+rows+'</div>';
   }
 
   /** Tenant dashboard: the same three steps, as a card with no close/dismiss button — it leaves on
@@ -1918,18 +1918,18 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       var age = reportedDay ? daysBetween(reportedDay, TODAY) : null;
       var urgent = m.priority === 'urgent' || m.priority === 'high';
       var by = t ? 'Reported by ' + esc(t.fullName) : 'Logged by staff';
-      return '<div class="row" style="cursor:pointer;" onclick="openMaintenanceModal(\''+m.id+'\')">'+
+      return '<div class="row dash-clickable" onclick="openMaintenanceModal(\''+m.id+'\')">'+
         '<div class="who"><div class="name">'+esc(m.title)+'</div>'+
         '<div class="meta">'+esc(p ? p.name : '')+(r ? ' • '+esc(r.name) : '')+' · '+esc(MAINTENANCE_CATEGORY_LABEL[m.category]||m.category||'')+'</div>'+
         '<div class="meta">'+by+(age != null ? ' · ' + (age === 0 ? 'today' : age + ' day' + (age === 1 ? '' : 's') + ' ago') : '')+
           ((m.photosBefore||[]).length + (m.photoPaths||[]).length ? ' · 📷' : '')+'</div></div>'+
-        '<div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">'+
+        '<div class="dash-stack">'+
           (urgent ? badge('overdue', MAINTENANCE_PRIORITY_LABEL[m.priority]) : '')+
           badge(MAINTENANCE_STATUS_BADGE[m.status]||'neutral', MAINTENANCE_STATUS_LABEL[m.status]||m.status)+
         '</div></div>';
     }).join('');
     return '<div class="card needs-card"><h2>🛠️ Damage reported <span class="count-pill">'+open.length+'</span></h2>'+
-      (fresh ? '<p class="modal-hint" style="margin:-4px 0 8px;">🆕 '+fresh+' new</p>' : '')+
+      (fresh ? '<p class="modal-hint dash-hint">🆕 '+fresh+' new</p>' : '')+
       rows+
       (open.length > DASH_DAMAGE_LIMIT ? '<button type="button" class="show-more-btn" onclick="location.hash=\'#/maintenance\'">See all '+open.length+' in Maintenance</button>' : '')+
       '</div>';
@@ -1986,13 +1986,13 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
       }
       var st = s && statusLabel[s.status];
       var go = 'location.hash=\'#/tenants/'+t.id+'\'';
-      return '<div class="row mo-row" role="link" tabindex="0" style="cursor:pointer;" onclick="'+go+'" onkeydown="if(event.key===\'Enter\'&&event.target===this){'+go+';}">'+
+      return '<div class="row mo-row dash-clickable" role="link" tabindex="0" onclick="'+go+'" onkeydown="if(event.key===\'Enter\'&&event.target===this){'+go+';}">'+
         '<div class="who"><div class="name">'+esc(t.fullName)+'</div>'+
         '<div class="meta">'+esc(prop ? prop.name : '')+(room ? ' • '+esc(room.name) : '')+'</div>'+
         '<div class="facts">'+facts.map(function(f){ return '<span><i>'+f[0]+'</i>'+f[1]+'</span>'; }).join('')+
           (s || it.done ? '' : '<span class="fact-muted">Not started</span>')+'</div>'+
         '</div>'+
-        '<div class="amount" style="text-align:right;">'+when+
+        '<div class="amount dash-right">'+when+
           (st ? '<br/>'+badge(st[0], st[1]) : '')+
           (refund != null ? '<div class="mo-money'+(refund < 0 ? ' owes' : '')+'">'+(refund < 0 ? 'Owes '+money(-refund) : 'Refund '+money(refund))+'</div>' : '')+
         '</div>'+
@@ -2000,7 +2000,7 @@ import * as tenantInvoice from './lib/tenantInvoice.js?v=2';
         '</div>';
     }
     return '<div class="card" id="dash-moveouts"><h2>Move-outs'+(items.length ? ' ('+items.length+')' : '')+'</h2>'+
-      (items.length ? items.map(rowHtml).join('') : '<p style="font-size:13.5px;color:var(--text-dim);margin:0;">No move-outs coming up.</p>')+
+      (items.length ? items.map(rowHtml).join('') : '<p class="dash-empty">No move-outs coming up.</p>')+
       '</div>';
   }
 
